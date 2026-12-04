@@ -11,8 +11,8 @@ from trace_log_parse.parser import TraceRecord
 
 
 def is_child_session(session_id: str) -> bool:
-    sid = session_id or ""
-    return "_subagent_" in sid or "_fork_" in sid.lower()
+    sid = (session_id or "").lower()
+    return "_subagent_" in sid or "_fork_" in sid
 
 
 @dataclass

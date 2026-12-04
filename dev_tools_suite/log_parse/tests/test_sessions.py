@@ -32,6 +32,7 @@ def test_is_child_session():
     assert is_child_session("root-1") is False
     assert is_child_session("root-1_subagent_2") is True
     assert is_child_session("root-1_FORK_abc") is True
+    assert is_child_session("root-1_SUBAGENT_2") is True
 
 
 def test_list_sessions_sorted_by_count():
