@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -17,6 +18,18 @@ from trace_log_parse.parser import (
 )
 from trace_log_parse.report import render_html, write_report
 from trace_log_parse.sessions import format_sessions_json, format_sessions_text, list_sessions
+
+_stdout_log = logging.getLogger(__name__ + ".stdout")
+
+
+def _ensure_stdout_logger() -> logging.Logger:
+    if not _stdout_log.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        _stdout_log.addHandler(handler)
+        _stdout_log.setLevel(logging.INFO)
+        _stdout_log.propagate = False
+    return _stdout_log
 
 
 def parse_log_file(path: Path) -> list[TraceRecord]:
@@ -103,10 +116,11 @@ def main() -> None:
 
     if args.list_sessions:
         items = list_sessions(all_recs)
+        out = _ensure_stdout_logger()
         if args.list_format == "json":
-            print(format_sessions_json(items))
+            out.info(format_sessions_json(items))
         else:
-            print(format_sessions_text(items))
+            out.info(format_sessions_text(items))
         return
 
     root = args.session or pick_default_session(all_recs)

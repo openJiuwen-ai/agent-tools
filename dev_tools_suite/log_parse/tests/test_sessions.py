@@ -85,3 +85,20 @@ def test_list_sessions_from_logfile(tmp_path: Path):
     assert items["alpha"].record_count == 2
     assert items["alpha"].is_child is False
     assert items["alpha_subagent_x"].is_child is True
+
+
+def test_list_sessions_cli_stdout(tmp_path: Path, capsys, monkeypatch):
+    log = tmp_path / "full.log"
+    log.write_text(
+        "2026-05-07 10:00:00.100 [1] [LLM_IO_TRACE] event=llm.request "
+        "session_id='alpha' request_id='r1' iteration=1 model_name='m' body=one\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("sys.argv", ["trace-llm-report", str(log), "--list-sessions"])
+    from trace_log_parse.__main__ import main
+
+    main()
+    out = capsys.readouterr().out
+    assert "alpha" in out
+    assert "1" in out
+
