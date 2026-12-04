@@ -3,11 +3,30 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+
+_stdout_log = logging.getLogger(__name__ + ".stdout")
+_stderr_log = logging.getLogger(__name__ + ".stderr")
+
+
+def _ensure_cli_loggers() -> None:
+    if not _stdout_log.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        _stdout_log.addHandler(handler)
+        _stdout_log.setLevel(logging.INFO)
+        _stdout_log.propagate = False
+    if not _stderr_log.handlers:
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        _stderr_log.addHandler(handler)
+        _stderr_log.setLevel(logging.INFO)
+        _stderr_log.propagate = False
 
 
 WORKER_TYPES = {"prefill", "decode", "combined"}
@@ -311,7 +330,8 @@ def format_report(report: CheckReport) -> str:
 
 def run_check(settings: Any, *, config_path: str | None = None) -> int:
     report = check_config(settings, config_path=config_path)
-    print(format_report(report))
+    _ensure_cli_loggers()
+    _stdout_log.info(format_report(report))
     return report.exit_code()
 
 
@@ -333,14 +353,16 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         # Fallback: if the package stack is unavailable, still validate a worker file
         # when the caller only cares about inventory errors after settings load fails.
-        print(f"error  config: failed to load settings: {exc}", file=sys.stderr)
+        _ensure_cli_loggers()
+        _stderr_log.error("error  config: failed to load settings: %s", exc)
         return 1
 
     report = check_config(settings, config_path=args.config)
+    _ensure_cli_loggers()
     if args.json:
-        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2, default=str))
+        _stdout_log.info(json.dumps(report.to_dict(), ensure_ascii=False, indent=2, default=str))
     else:
-        print(format_report(report))
+        _stdout_log.info(format_report(report))
     return report.exit_code()
 
 

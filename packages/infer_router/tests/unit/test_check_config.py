@@ -172,3 +172,14 @@ def test_non_string_worker_id_is_error(tmp_path: Path, cc):
     report = cc.check_config(_settings(worker_config_path=str(workers)))
     assert report.exit_code() == 1
     assert any("must be a string" in item.message for item in report.errors)
+
+
+def test_run_check_writes_report(tmp_path: Path, cc, capsys):
+    workers = tmp_path / "workers.json"
+    workers.write_text(json.dumps(_workers("http://127.0.0.1:8001")), encoding="utf-8")
+    code = cc.run_check(_settings(worker_config_path=str(workers)))
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "OK" in out
+    assert "1 entries" in out
+
