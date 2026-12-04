@@ -15,7 +15,7 @@ DISCOVERY_TYPES = {"config", "etcd"}
 ADMISSION_MODES = {"static", "dynamic"}
 PD_ADMISSION_MODES = {"auto", "fixed"}
 KV_EVENT_MODES = {"inner_event", "worker_event"}
-LOAD_BALANCE_ALGOS = {"weighted", "round_robin"}
+LOAD_BALANCE_ALGOS = {"weighted", "round_robin", "prefix_aware", "latency_predict"}
 REDACT_KEYS = {
     "etcd_password",
     "api_key",
@@ -144,7 +144,8 @@ def validate_settings(settings: dict[str, Any], report: CheckReport) -> None:
         if algo not in LOAD_BALANCE_ALGOS:
             report.add_error(
                 field_name,
-                f"unsupported {field_name} {algo!r}, expected one of {sorted(LOAD_BALANCE_ALGOS)}",
+                "unsupported "
+                f"{field_name} {algo!r}, expected one of {sorted(LOAD_BALANCE_ALGOS)}",
             )
 
     for field_name in ("router_pd_prefill_admission_mode", "router_pd_decode_admission_mode"):
@@ -210,10 +211,18 @@ def validate_workers(data: dict[str, Any], report: CheckReport, *, source: str) 
             report.add_error(prefix, "worker entry must be a mapping")
             continue
         worker_id = worker.get("worker_id")
-        if not worker_id:
+        if not isinstance(worker_id, str):
+            report.add_error(
+                f"{prefix}.worker_id",
+                f"worker_id must be a string, got {type(worker_id).__name__}",
+            )
+        elif not worker_id:
             report.add_error(f"{prefix}.worker_id", "missing worker_id")
         elif worker_id in seen_ids:
-            report.add_error(f"{prefix}.worker_id", f"duplicate worker_id {worker_id!r}")
+            report.add_error(
+                f"{prefix}.worker_id",
+                f"duplicate worker_id {worker_id!r}",
+            )
         else:
             seen_ids.add(worker_id)
         if not worker.get("model"):
@@ -233,9 +242,15 @@ def validate_workers(data: dict[str, Any], report: CheckReport, *, source: str) 
         if total_tokens is not None:
             try:
                 if int(total_tokens) < 0:
-                    report.add_warning(f"{prefix}.total_tokens", f"total_tokens is negative: {total_tokens}")
+                    report.add_warning(
+                        f"{prefix}.total_tokens",
+                        f"total_tokens is negative: {total_tokens}",
+                    )
             except (TypeError, ValueError):
-                report.add_error(f"{prefix}.total_tokens", f"total_tokens must be an integer, got {total_tokens!r}")
+                report.add_error(
+                    f"{prefix}.total_tokens",
+                    f"total_tokens must be an integer, got {total_tokens!r}",
+                )
 
 
 def check_config(
@@ -246,6 +261,8 @@ def check_config(
 ) -> CheckReport:
     data = settings_to_dict(settings)
     report = CheckReport(config_path=config_path, worker_config_path=None)
+    if config_path is not None and not Path(config_path).is_file():
+        report.add_error("config", f"settings file not found: {config_path}")
     report.redacted_settings = redact_settings(data)
     validate_settings(data, report)
 
@@ -265,7 +282,13 @@ def check_config(
             except Exception as exc:
                 report.add_error("worker_config_path", f"failed to read {path}: {exc}")
             else:
-                validate_workers(payload, report, source=str(path))
+                try:
+                    validate_workers(payload, report, source=str(path))
+                except Exception as exc:
+                    report.add_error(
+                        "worker_config_path",
+                        f"failed to validate workers in {path}: {exc}",
+                    )
     return report
 
 

@@ -9,7 +9,13 @@ from pathlib import Path
 
 import pytest
 
-MODULE_PATH = Path(__file__).resolve().parents[2] / "src" / "openjiuwentools" / "infer_router" / "check_config.py"
+MODULE_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "src"
+    / "openjiuwentools"
+    / "infer_router"
+    / "check_config.py"
+)
 
 
 def _load_module():
@@ -129,3 +135,40 @@ def test_empty_workers_list(tmp_path: Path, cc):
     report = cc.check_config(_settings(worker_config_path=str(workers)))
     assert report.exit_code() == 1
     assert any("empty" in item.message for item in report.errors)
+
+
+def test_missing_settings_file_is_error(tmp_path: Path, cc):
+    missing = tmp_path / "no-such-router.yaml"
+    report = cc.check_config(_settings(), config_path=str(missing))
+    assert report.exit_code() == 1
+    assert any(item.path == "config" and "not found" in item.message for item in report.errors)
+
+
+def test_prefix_aware_algorithm_is_allowed(tmp_path: Path, cc):
+    workers = tmp_path / "workers.json"
+    workers.write_text(json.dumps(_workers("http://127.0.0.1:8001")), encoding="utf-8")
+    report = cc.check_config(
+        _settings(
+            worker_config_path=str(workers),
+            load_balancing_algorithm="prefix_aware",
+            prefill_load_balancing_algorithm="latency_predict",
+        )
+    )
+    assert report.exit_code() == 0
+
+
+def test_non_string_worker_id_is_error(tmp_path: Path, cc):
+    workers = tmp_path / "workers.json"
+    payload = {
+        "workers": [
+            {
+                "worker_id": {"name": "w1"},
+                "model": "qwen",
+                "url": "http://127.0.0.1:8001",
+            }
+        ]
+    }
+    workers.write_text(json.dumps(payload), encoding="utf-8")
+    report = cc.check_config(_settings(worker_config_path=str(workers)))
+    assert report.exit_code() == 1
+    assert any("must be a string" in item.message for item in report.errors)
