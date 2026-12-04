@@ -16,6 +16,7 @@ from trace_log_parse.parser import (
     parse_trace_line,
 )
 from trace_log_parse.report import render_html, write_report
+from trace_log_parse.sessions import format_sessions_json, format_sessions_text, list_sessions
 
 
 def parse_log_file(path: Path) -> list[TraceRecord]:
@@ -78,6 +79,18 @@ def main() -> None:
         default=None,
         help="Output HTML path (default: same dir as log, out_report_<session_id>.html)",
     )
+    ap.add_argument(
+        "--list-sessions",
+        action="store_true",
+        help="List session_id values found in the log and exit (no HTML report).",
+    )
+    ap.add_argument(
+        "--format",
+        choices=("text", "json"),
+        default="text",
+        dest="list_format",
+        help="Output format for --list-sessions (default: text).",
+    )
     args = ap.parse_args()
 
     log_path = args.log_file.resolve()
@@ -87,6 +100,15 @@ def main() -> None:
     except FileNotFoundError as exc:
         raise SystemExit(str(exc)) from exc
     all_recs = parse_log_path(log_path)
+
+    if args.list_sessions:
+        items = list_sessions(all_recs)
+        if args.list_format == "json":
+            print(format_sessions_json(items))
+        else:
+            print(format_sessions_text(items))
+        return
+
     root = args.session or pick_default_session(all_recs)
     if not root:
         raise SystemExit("No [LLM_IO_TRACE] records found.")
