@@ -1622,6 +1622,11 @@ def main():
         help="Log level (overrides config)",
     )
     parser.add_argument(
+        "--check-config",
+        action="store_true",
+        help="Validate settings and the worker inventory, then exit without starting the server",
+    )
+    parser.add_argument(
         "--workers",
         type=int,
         default=None,
@@ -1631,6 +1636,10 @@ def main():
     args = parser.parse_args()
 
     cfg = create_settings(args.config)
+    if args.check_config:
+        from openjiuwentools.infer_router.check_config import run_check
+
+        raise SystemExit(run_check(cfg, config_path=args.config))
     set_global_settings(cfg)
 
     host = args.host or cfg.host
