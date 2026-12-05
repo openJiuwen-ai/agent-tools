@@ -45,11 +45,17 @@ class TokenizerManager:
     确保与vllm/sglang工作器生成的token id序列一致。
     """
 
-    def __init__(self, load_from_file: bool = False, local_dir: str | None = None):
+    def __init__(
+        self,
+        load_from_file: bool = False,
+        local_dir: str | None = None,
+        trust_remote_code: bool = False,
+    ):
         self._tokenizers: dict[str, Any] = {}
         self._lock = Lock()
         self._load_from_file = load_from_file
         self._local_dir = local_dir or settings.tokenizer_local_dir
+        self._trust_remote_code = bool(trust_remote_code)
         self._prefix_cache_enabled = bool(getattr(settings, "tokenizer_prefix_cache_enabled", True))
         self._prefix_cache_max_entries = max(
             1,
@@ -169,7 +175,7 @@ class TokenizerManager:
 
                 tokenizer = AutoTokenizer.from_pretrained(
                     tokenizer_path,
-                    trust_remote_code=True,
+                    trust_remote_code=self._trust_remote_code,
                     use_fast=True,
                 )
 
@@ -201,10 +207,11 @@ class TokenizerManager:
         if os.path.isabs(model) and os.path.exists(model):
             return model
 
-        # 如果配置了本地目录，尝试在本地目录中查找
+        # 如果配置了本地目录，尝试在本地目录中查找（防止路径穿越逃出 local_dir）
         if self._local_dir:
-            local_path = os.path.join(self._local_dir, model)
-            if os.path.exists(local_path):
+            base_dir = os.path.realpath(self._local_dir)
+            local_path = os.path.realpath(os.path.join(base_dir, model))
+            if (local_path == base_dir or local_path.startswith(base_dir + os.sep)) and os.path.exists(local_path):
                 logger.info(f"Found tokenizer in local directory: {local_path}")
                 return local_path
 
