@@ -209,12 +209,12 @@ async def migrate(source_path: str, output_dir: str) -> str:
         str: 生成的文件路径
     """
     base_dir = _get_base_dir()
-    source_path = os.path.join(base_dir, source_path.strip(os.path.sep))
+    source_path = _resolve_path_under_base(source_path)
     if not source_path.endswith(".py"):
         raise ValueError(f"{source_path} must be a python file")
     if not os.path.exists(source_path):
         raise ValueError(f"{source_path} does not exist")
-    output_dir = os.path.join(base_dir, output_dir.strip(os.path.sep))
+    output_dir = _resolve_path_under_base(output_dir)
     os.makedirs(output_dir, exist_ok=True)
 
     options = MigrationOptions(preserve_comments=True, use_ai=False)
@@ -239,8 +239,7 @@ def get_file_content(file_path: str) -> str:
 
 def run(source_path: str) -> str:
     """运行指定的Python文件或目录下的main.py文件"""
-    base_dir = _get_base_dir()
-    source_path = os.path.join(base_dir,source_path.strip(os.path.sep))
+    source_path = _resolve_path_under_base(source_path)
     if not os.path.exists(source_path):
         raise ValueError(f"{source_path} does not exist")
 
