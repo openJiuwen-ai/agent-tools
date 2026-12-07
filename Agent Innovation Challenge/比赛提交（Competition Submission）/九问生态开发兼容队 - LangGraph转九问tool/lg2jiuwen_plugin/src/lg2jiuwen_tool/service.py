@@ -157,6 +157,46 @@ async def migrate_new(
 
 # ==================== 兼容旧版本接口 ====================
 
+def _get_base_dir() -> str:
+    """获取允许访问的工作根目录
+
+    默认限制为当前工作目录，不再默认指向根路径 "/"
+    """
+    return os.getenv("BASE_DIR") or os.getcwd()
+
+
+def _resolve_path_under_base(raw_path: str) -> str:
+    """将用户提供的相对路径解析并限制在 BASE_DIR 内
+
+    拒绝 ".." 目录段与符号链接逃逸（realpath + commonpath 包含校验）
+
+    Args:
+        raw_path: 用户提供的路径
+
+    Returns:
+        str: 规范化后的绝对路径（保证位于 BASE_DIR 内）
+
+    Raises:
+        ValueError: 路径包含 ".." 或逃逸出 BASE_DIR
+    """
+    base_real = os.path.realpath(_get_base_dir())
+
+    if os.path.altsep:
+        raw_path = raw_path.replace(os.path.altsep, os.path.sep)
+    segments = [seg for seg in raw_path.split(os.path.sep) if seg not in ("", ".")]
+    if ".." in segments:
+        raise ValueError("path traversal ('..') is not allowed")
+
+    target_real = os.path.realpath(os.path.join(base_real, *segments))
+    try:
+        inside = os.path.commonpath([base_real, target_real]) == base_real
+    except ValueError:
+        inside = False
+    if not inside:
+        raise ValueError(f"{raw_path} is outside of BASE_DIR")
+    return target_real
+
+
 async def migrate(source_path: str, output_dir: str) -> str:
     """
     迁移接口（兼容旧版本）
@@ -168,7 +208,7 @@ async def migrate(source_path: str, output_dir: str) -> str:
     Returns:
         str: 生成的文件路径
     """
-    base_dir = os.getenv("BASE_DIR", "/")
+    base_dir = _get_base_dir()
     source_path = os.path.join(base_dir, source_path.strip(os.path.sep))
     if not source_path.endswith(".py"):
         raise ValueError(f"{source_path} must be a python file")
@@ -190,9 +230,8 @@ async def migrate(source_path: str, output_dir: str) -> str:
 
 def get_file_content(file_path: str) -> str:
     """获取文件内容"""
-    base_dir = os.getenv("BASE_DIR", "/")
-    file_path = os.path.join(base_dir, file_path.strip(os.path.sep))
-    if not os.path.exists(file_path):
+    file_path = _resolve_path_under_base(file_path)
+    if not os.path.isfile(file_path):
         raise ValueError(f"{file_path} does not exist")
     with open(file_path, "r", encoding="utf-8") as f:
         return f.read()
@@ -200,7 +239,7 @@ def get_file_content(file_path: str) -> str:
 
 def run(source_path: str) -> str:
     """运行指定的Python文件或目录下的main.py文件"""
-    base_dir = os.getenv("BASE_DIR","/")
+    base_dir = _get_base_dir()
     source_path = os.path.join(base_dir,source_path.strip(os.path.sep))
     if not os.path.exists(source_path):
         raise ValueError(f"{source_path} does not exist")

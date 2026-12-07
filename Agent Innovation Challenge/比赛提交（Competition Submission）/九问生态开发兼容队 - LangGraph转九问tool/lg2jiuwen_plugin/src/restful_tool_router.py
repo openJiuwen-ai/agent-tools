@@ -7,14 +7,38 @@ Plugin Server - 主应用文件
 模块化插件路由架构
 """
 import datetime
+import os
 import traceback
+from typing import Optional
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 # 导入模块化路由
 from src.routers.lg2jiuwen_router import lg2jiuwen_router
+
+
+async def verify_plugin_api_key(
+    x_api_key: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+):
+    """可选认证：设置 PLUGIN_API_KEY 环境变量后，接口必须携带匹配的 API key
+
+    支持请求头 X-API-Key 或 Authorization: Bearer <key>。
+    未设置 PLUGIN_API_KEY 时不启用认证（保持向后兼容）。
+    """
+    expected = os.getenv("PLUGIN_API_KEY", "").strip()
+    if not expected:
+        return
+    provided = x_api_key
+    if not provided and authorization and authorization.startswith("Bearer "):
+        provided = authorization[len("Bearer "):]
+    if not provided or provided != expected:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="invalid or missing API key",
+        )
 
 
 # 创建FastAPI应用
@@ -86,5 +110,9 @@ async def root():
         "status": "operational"
     }
 
-# plugin router
-app.include_router(lg2jiuwen_router.router, prefix="/lg2jiuwen")
+# plugin router（挂载可选认证依赖）
+app.include_router(
+    lg2jiuwen_router.router,
+    prefix="/lg2jiuwen",
+    dependencies=[Depends(verify_plugin_api_key)],
+)
