@@ -75,7 +75,7 @@ class Settings(BaseSettings):
     """系统配置类"""
 
     # 服务器配置
-    host: str = "0.0.0.0"
+    host: str = "127.0.0.1"  # 安全默认仅监听回环地址；对外暴露请显式配置并配合网关
     port: int = 8000
     log_level: str = "info"
 
@@ -158,8 +158,13 @@ class Settings(BaseSettings):
     kv_event_buffer_size: int = 1000  # 事件缓冲区大小
 
     # 认证配置
+    # 安全默认开启认证；未配置 api_key 时中间件默认拒绝所有请求（fail closed）。
+    # 仅当绑定回环地址时才允许显式关闭认证（启动断言见 api/server.py main()）。
     api_key: str | None = None
-    enable_auth: bool = False
+    enable_auth: bool = True
+
+    # 请求体大小限制（字节），超限返回 413
+    max_request_body_bytes: int = 4 * 1024 * 1024
 
     # 监控配置
     enable_metrics: bool = True

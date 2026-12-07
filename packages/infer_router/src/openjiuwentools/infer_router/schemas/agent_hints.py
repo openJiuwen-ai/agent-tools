@@ -1,7 +1,13 @@
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+# 请求字段大小约束（防止单请求内存放大造成 DoS）
+_MAX_MESSAGES = 256
+_MAX_CONTENT_CHARS = 512_000
+_MAX_PROMPT_CHARS = 1_000_000
+_MAX_TOKENS_LIMIT = 1_000_000
 
 
 class CacheControl(BaseModel):
@@ -37,11 +43,11 @@ class ChatCompletionRequest(BaseModel):
     model_config = {"extra": "allow"}
 
     model: str = Field(description="模型名称")
-    messages: list[dict[str, Any]] = Field(description="消息列表")
+    messages: list[dict[str, Any]] = Field(description="消息列表", max_length=_MAX_MESSAGES)
     jiuwenext: JWExt | None = Field(default=None, description="Jiuwen扩展字段")
     # 其他标准字段
-    max_tokens: int | None = Field(default=None)
-    max_completion_tokens: int | None = Field(default=None)
+    max_tokens: int | None = Field(default=None, le=_MAX_TOKENS_LIMIT)
+    max_completion_tokens: int | None = Field(default=None, le=_MAX_TOKENS_LIMIT)
     temperature: float | None = Field(default=1.0)
     top_p: float | None = Field(default=1.0)
     n: int | None = Field(default=1)
@@ -52,6 +58,18 @@ class ChatCompletionRequest(BaseModel):
     parallel_tool_calls: bool | None = Field(default=None)
     response_format: dict[str, Any] | None = Field(default=None)
 
+    @field_validator("messages")
+    @classmethod
+    def _limit_message_content_length(cls, v: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """限制单条消息 content 字符串长度"""
+        for msg in v:
+            if not isinstance(msg, dict):
+                continue
+            content = msg.get("content")
+            if isinstance(content, str) and len(content) > _MAX_CONTENT_CHARS:
+                raise ValueError(f"message content exceeds maximum length of {_MAX_CONTENT_CHARS} characters")
+        return v
+
 
 class CompletionRequest(BaseModel):
     """文本完成请求模型（/v1/completions）"""
@@ -61,7 +79,7 @@ class CompletionRequest(BaseModel):
     model: str = Field(description="模型名称")
     prompt: str | list[int] = Field(description="提示文本或token ID列表")
     jiuwenext: JWExt | None = Field(default=None, description="Jiuwen扩展字段")
-    max_tokens: int | None = Field(default=None)
+    max_tokens: int | None = Field(default=None, le=_MAX_TOKENS_LIMIT)
     temperature: float | None = Field(default=1.0)
     top_p: float | None = Field(default=1.0)
     n: int | None = Field(default=1)
@@ -70,6 +88,14 @@ class CompletionRequest(BaseModel):
     echo: bool | None = Field(default=False)
     stop: str | list[str] | None = Field(default=None)
     suffix: str | None = Field(default=None)
+
+    @field_validator("prompt")
+    @classmethod
+    def _limit_prompt_length(cls, v: str | list[int]) -> str | list[int]:
+        """限制文本提示长度"""
+        if isinstance(v, str) and len(v) > _MAX_PROMPT_CHARS:
+            raise ValueError(f"prompt exceeds maximum length of {_MAX_PROMPT_CHARS} characters")
+        return v
 
 
 class RouteHint(BaseModel):
