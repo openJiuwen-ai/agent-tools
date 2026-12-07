@@ -3,14 +3,16 @@
 """
 
 import ast
+import math
 import operator
 
 from langchain_core.tools import tool
 
-# 表达式限制：长度、嵌套深度、幂运算指数上限
+# 表达式限制：长度、嵌套深度、幂运算指数上限、每步结果规模上限
 _MAX_EXPRESSION_LENGTH = 500
 _MAX_AST_DEPTH = 100
 _MAX_EXPONENT = 1000
+_MAX_RESULT_BITS = 8192
 
 # 节点白名单：仅允许数字常量与四则运算（拒绝属性访问/下标/调用/字符串等）
 _BIN_OPS = {
@@ -28,6 +30,16 @@ _UNARY_OPS = {
 }
 
 
+def _check_result_size(value):
+    """限制每步运算结果的规模，防止嵌套幂等运算耗尽 CPU/内存"""
+    if isinstance(value, int):
+        if value.bit_length() > _MAX_RESULT_BITS:
+            raise ValueError("result is too large")
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("result is not finite")
+    return value
+
+
 def _safe_calculate(node, depth: int = 0):
     """基于 AST 白名单的安全算术求值（不使用 eval）"""
     if depth > _MAX_AST_DEPTH:
@@ -38,15 +50,15 @@ def _safe_calculate(node, depth: int = 0):
         # 拒绝 bool/字符串/字节/复数等非算术常量
         if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
             raise ValueError(f"unsupported constant type: {type(node.value).__name__}")
-        return node.value
+        return _check_result_size(node.value)
     if isinstance(node, ast.BinOp) and type(node.op) in _BIN_OPS:
         left = _safe_calculate(node.left, depth + 1)
         right = _safe_calculate(node.right, depth + 1)
         if isinstance(node.op, ast.Pow) and abs(right) > _MAX_EXPONENT:
             raise ValueError("exponent is too large")
-        return _BIN_OPS[type(node.op)](left, right)
+        return _check_result_size(_BIN_OPS[type(node.op)](left, right))
     if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
-        return _UNARY_OPS[type(node.op)](_safe_calculate(node.operand, depth + 1))
+        return _check_result_size(_UNARY_OPS[type(node.op)](_safe_calculate(node.operand, depth + 1)))
     raise ValueError(f"unsupported syntax: {type(node).__name__}")
 
 
