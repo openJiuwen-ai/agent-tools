@@ -1,5 +1,6 @@
 import asyncio
 import copy
+import ipaddress
 import json
 import os
 import time
@@ -1590,6 +1591,14 @@ def app_factory() -> FastAPI:
     return create_app(cfg)
 
 
+def _is_loopback_host(host: str) -> bool:
+    """判断绑定地址是否为回环地址（无法识别的地址按非回环处理，fail closed）"""
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host.lower() == "localhost"
+
+
 def main():
     """主入口点"""
     import argparse
@@ -1637,6 +1646,13 @@ def main():
     port = args.port or cfg.port
     log_level = args.log_level or cfg.log_level
     workers = args.workers or getattr(cfg, "uvicorn_workers", 1)
+
+    # 启动断言（fail closed）：绑定非回环地址时必须启用认证，否则拒绝启动
+    if not _is_loopback_host(host) and not cfg.enable_auth:
+        raise SystemExit(
+            "refusing to start: non-loopback host with authentication disabled "
+            "(set ENABLE_AUTH=true with API_KEY configured, or bind to a loopback host)"
+        )
 
     if workers > 1:
         if args.config:

@@ -50,6 +50,27 @@ def flatten_config(config: dict[str, Any], parent_key: str = "") -> dict[str, An
     return dict(items)
 
 
+def _remove_env_overridden_keys(flat_config: dict[str, Any]) -> dict[str, Any]:
+    """显式合并：环境变量优先，移除被环境变量覆盖的 YAML 键
+
+    pydantic-settings 中 init kwargs 的优先级高于 env_settings，若直接把 YAML
+    展开为 Settings 构造参数，YAML 中的 enable_auth/api_key 等键会覆盖
+    ENABLE_AUTH/API_KEY 等环境变量。这里先删除与环境变量同名（大小写不敏感）
+    的 YAML 键，使其回落到 env_settings 优先级链路。
+
+    Args:
+        flat_config: 扁平化后的 YAML 配置
+
+    Returns:
+        dict[str, Any]: 去除被环境变量覆盖的键后的配置
+
+    """
+    for key in list(flat_config.keys()):
+        if key.upper() in os.environ:
+            del flat_config[key]
+    return flat_config
+
+
 class Settings(BaseSettings):
     """系统配置类"""
 
@@ -206,6 +227,8 @@ class Settings(BaseSettings):
     def from_yaml(cls, config_path: str | None = None) -> "Settings":
         """从 YAML 配置文件创建配置实例
 
+        优先级：环境变量 > YAML 配置文件 > 默认值
+
         Args:
             config_path: 配置文件路径
 
@@ -215,7 +238,7 @@ class Settings(BaseSettings):
         """
         yaml_config = load_yaml_config(config_path)
         if yaml_config:
-            flat_config = flatten_config(yaml_config)
+            flat_config = _remove_env_overridden_keys(flatten_config(yaml_config))
             return cls(**flat_config)
         return cls()
 
@@ -257,7 +280,7 @@ def create_settings(config_path: str | None = None) -> Settings:
     """
     yaml_config = load_yaml_config(config_path)
     if yaml_config:
-        flat_config = flatten_config(yaml_config)
+        flat_config = _remove_env_overridden_keys(flatten_config(yaml_config))
         return Settings(**flat_config)
     return Settings()
 
