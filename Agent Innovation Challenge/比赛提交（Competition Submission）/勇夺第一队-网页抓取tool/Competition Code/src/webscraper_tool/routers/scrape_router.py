@@ -1,3 +1,4 @@
+import asyncio
 import ipaddress
 import json
 import os
@@ -6,6 +7,7 @@ import socket
 from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin, urlsplit
 
+import httpcore
 import httpx
 from bs4 import BeautifulSoup
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request
@@ -121,7 +123,11 @@ def _is_blocked_ip(ip: "ipaddress.IPv4Address | ipaddress.IPv6Address") -> bool:
 
 
 def _validate_url_for_ssrf(url: str) -> None:
-    """SSRF 校验：scheme/host 白名单 + DNS 解析后全量 IP 分类校验
+    """SSRF URL 级校验：scheme + host 白名单
+
+    DNS 解析与全量 IP 分类校验由 _SSRFGuardBackend 在建立连接时强制执行：
+    实际连接的 IP 固定为本次校验通过的解析结果，消除"先校验后连接、
+    httpx 再次独立解析 DNS"造成的 rebinding（TOCTOU）窗口。
 
     Raises:
         ValueError: URL 不满足安全要求
@@ -141,15 +147,119 @@ def _validate_url_for_ssrf(url: str) -> None:
         if host_l not in allowed and not any(host_l.endswith("." + h) for h in allowed):
             raise ValueError(f"host is not in the allowlist: {hostname}")
 
-    port = parts.port or (443 if scheme == "https" else 80)
+
+def _resolve_and_validate_host_ips(hostname: str, port: int) -> List[str]:
+    """解析 host 并对全部解析结果做 IP 分类校验，返回允许连接的 IP 列表
+
+    同步函数，DNS 查询在线程池中执行（见 _aresolve_and_validate_host_ips），
+    避免阻塞事件循环。
+
+    Raises:
+        ValueError: 解析失败，或任一解析结果指向受限地址
+    """
     try:
         resolved = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
     except socket.gaierror as e:
         raise ValueError(f"failed to resolve host: {hostname}") from e
+    allowed_ips: List[str] = []
     for info in resolved:
         ip = ipaddress.ip_address(info[4][0])
         if _is_blocked_ip(ip):
             raise ValueError("url host resolves to a forbidden address")
+        allowed_ips.append(str(ip))
+    if not allowed_ips:
+        raise ValueError(f"failed to resolve host: {hostname}")
+    return allowed_ips
+
+
+async def _aresolve_and_validate_host_ips(hostname: str, port: int) -> List[str]:
+    """非阻塞版解析校验：DNS 查询移入线程池执行"""
+    return await asyncio.to_thread(_resolve_and_validate_host_ips, hostname, port)
+
+
+class _SSRFGuardBackend(httpcore.AsyncNetworkBackend):
+    """连接层 SSRF 防护：解析校验后固定 IP 建立连接
+
+    connect_tcp 收到的 host 即 URL 目标主机名；TLS SNI 与 Host 头仍基于
+    原主机名，证书校验不受影响。先用校验解析器解析并对全部解析结果做
+    IP 分类校验，随后仅对通过校验的 IP 发起连接——DNS 查询与实际连接
+    使用同一份解析结果，不再存在独立二次解析。
+    """
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: Optional[float] = None,
+        local_address: Optional[str] = None,
+        socket_options: Optional[Any] = None,
+    ) -> "httpcore.AsyncNetworkStream":
+        allowed_ips = await _aresolve_and_validate_host_ips(host, port)
+        last_exc: Optional[Exception] = None
+        for ip in allowed_ips:
+            try:
+                return await super().connect_tcp(
+                    ip,
+                    port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except httpcore.ConnectError as exc:
+                # 单个解析 IP 连接失败时尝试其余已通过校验的 IP
+                last_exc = exc
+        assert last_exc is not None
+        raise last_exc
+
+
+class _GuardedResponseStream(httpx.AsyncByteStream):
+    """包装 httpcore 响应字节流为 httpx 异步流"""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    async def __aiter__(self):
+        async for chunk in self._stream:
+            yield chunk
+
+    async def aclose(self) -> None:
+        aclose = getattr(self._stream, "aclose", None)
+        if aclose is not None:
+            await aclose()
+
+
+class _GuardedTransport(httpx.AsyncBaseTransport):
+    """基于 httpcore.AsyncConnectionPool 的 httpx transport
+
+    注入 _SSRFGuardBackend，使所有出站连接强制经过 SSRF 解析与 IP 校验。
+    """
+
+    def __init__(self) -> None:
+        self._pool = httpcore.AsyncConnectionPool(network_backend=_SSRFGuardBackend())
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        req = httpcore.Request(
+            method=request.method,
+            url=httpcore.URL(
+                scheme=request.url.raw_scheme,
+                host=request.url.raw_host,
+                port=request.url.port,
+                target=request.url.raw_path,
+            ),
+            headers=request.headers.raw,
+            content=request.stream,
+            extensions=request.extensions,
+        )
+        resp = await self._pool.handle_async_request(req)
+        return httpx.Response(
+            status_code=resp.status,
+            headers=resp.headers,
+            stream=_GuardedResponseStream(resp.stream),
+            extensions=resp.extensions,
+        )
+
+    async def aclose(self) -> None:
+        await self._pool.aclose()
 
 
 async def _coerce_extract_request(request: Request, body_req: Optional[ExtractRequest]) -> ExtractRequest:
@@ -206,9 +316,12 @@ async def _extract_impl(request: Request, req: Optional[ExtractRequest]) -> Extr
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
         }
-        # 禁止自动跟随重定向，对每一跳重新做 SSRF 校验
+        # 禁止自动跟随重定向，对每一跳重新做 URL 级校验；
+        # 每一跳建立连接时由 _SSRFGuardBackend 解析校验并固定 IP
         _validate_url_for_ssrf(url_in)
-        async with httpx.AsyncClient(follow_redirects=False, timeout=20.0) as client:
+        async with httpx.AsyncClient(
+            follow_redirects=False, timeout=20.0, transport=_GuardedTransport()
+        ) as client:
             resp = await client.get(url_in, headers=headers)
             redirects = 0
             while resp.is_redirect and redirects < _MAX_REDIRECTS:
