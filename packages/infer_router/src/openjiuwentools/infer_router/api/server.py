@@ -1672,6 +1672,23 @@ def _is_loopback_host(host: str) -> bool:
         return host.lower() == "localhost"
 
 
+def _validate_startup_config(host: str, cfg) -> None:
+    """启动安全基线断言（fail closed）：不满足时抛 ValueError，由 main 转成 SystemExit 退出。"""
+    # 启动断言（fail closed）：绑定非回环地址时必须启用认证，否则拒绝启动
+    if not _is_loopback_host(host) and not cfg.enable_auth:
+        raise ValueError(
+            "refusing to start: non-loopback host with authentication disabled "
+            "(set ENABLE_AUTH=true with API_KEY configured, or bind to a loopback host)"
+        )
+
+    # 启动断言（fail closed）：启用认证但未配置 API 密钥时拒绝启动，避免所有请求被拒绝
+    if cfg.enable_auth and not cfg.api_key:
+        raise ValueError(
+            "refusing to start: authentication enabled but API key is empty "
+            "(set API_KEY via environment, .env, or YAML config)"
+        )
+
+
 def main():
     """主入口点"""
     import argparse
@@ -1720,19 +1737,10 @@ def main():
     log_level = args.log_level or cfg.log_level
     workers = args.workers or getattr(cfg, "uvicorn_workers", 1)
 
-    # 启动断言（fail closed）：绑定非回环地址时必须启用认证，否则拒绝启动
-    if not _is_loopback_host(host) and not cfg.enable_auth:
-        raise SystemExit(
-            "refusing to start: non-loopback host with authentication disabled "
-            "(set ENABLE_AUTH=true with API_KEY configured, or bind to a loopback host)"
-        )
-
-    # 启动断言（fail closed）：启用认证但未配置 API 密钥时拒绝启动，避免所有请求被拒绝
-    if cfg.enable_auth and not cfg.api_key:
-        raise SystemExit(
-            "refusing to start: authentication enabled but API key is empty "
-            "(set API_KEY via environment, .env, or YAML config)"
-        )
+    try:
+        _validate_startup_config(host, cfg)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
 
     if workers > 1:
         if args.config:

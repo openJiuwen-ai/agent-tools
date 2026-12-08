@@ -37,9 +37,16 @@ def _load_service_module(monkeypatch):
     if "lg2jiuwen_tool.workflow" not in sys.modules:
         wf_pkg = types.ModuleType("lg2jiuwen_tool.workflow")
         wf_pkg.__path__ = []
+
+        def _stub_build_migration_workflow(llm=None):
+            return None
+
+        def _stub_build_simple_migration_workflow():
+            return None
+
         mig_wf = types.ModuleType("lg2jiuwen_tool.workflow.migration_workflow")
-        mig_wf.build_migration_workflow = lambda llm=None: None
-        mig_wf.build_simple_migration_workflow = lambda: None
+        mig_wf.build_migration_workflow = _stub_build_migration_workflow
+        mig_wf.build_simple_migration_workflow = _stub_build_simple_migration_workflow
         monkeypatch.setitem(sys.modules, "lg2jiuwen_tool.workflow", wf_pkg)
         monkeypatch.setitem(sys.modules, "lg2jiuwen_tool.workflow.migration_workflow", mig_wf)
 

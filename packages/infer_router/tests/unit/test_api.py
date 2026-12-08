@@ -208,7 +208,7 @@ def test_health_routing_structure(client):
 
 
 def test_main_refuses_to_start_when_auth_enabled_without_api_key(monkeypatch):
-    """enable_auth=True 且未配置 api_key 时应拒绝启动（fail closed）"""
+    """enable_auth=True 且未配置 api_key 时启动安全基线校验应拒绝启动（fail closed）"""
     from openjiuwentools.infer_router.api import server as server_module
 
     cfg = SimpleNamespace(
@@ -223,8 +223,8 @@ def test_main_refuses_to_start_when_auth_enabled_without_api_key(monkeypatch):
     monkeypatch.setattr(server_module, "create_settings", lambda *args, **kwargs: cfg)
     monkeypatch.setattr(server_module, "set_global_settings", lambda settings: None)
 
-    with pytest.raises(SystemExit, match="API key is empty"):
-        server_module.main()
+    with pytest.raises(ValueError, match="API key is empty"):
+        server_module._validate_startup_config(cfg.host, cfg)
 
 
 def test_main_starts_when_auth_enabled_with_api_key(monkeypatch):
