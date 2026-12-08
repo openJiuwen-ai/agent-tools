@@ -48,108 +48,118 @@ def test_health_endpoint(client):
 
 def test_chat_completions_without_auth(client):
     """测试聊天完成接口（无认证）"""
-    with patch("openjiuwentools.infer_router.api.server.settings") as mock_settings:
-        mock_settings.enable_auth = False
+    with patch("openjiuwentools.infer_router.api.auth.settings") as mock_auth_settings:
+        mock_auth_settings.enable_auth = False
 
-        with patch("openjiuwentools.infer_router.api.server.worker_manager") as mock_manager:
+        with patch("openjiuwentools.infer_router.api.server.settings") as mock_settings:
+            mock_settings.enable_auth = False
 
-            async def mock_forward_request(*args, **kwargs):
-                return {
-                    "id": "chatcmpl-test",
-                    "choices": [{"message": {"content": "Hello!"}}],
-                }
+            with patch("openjiuwentools.infer_router.api.server.worker_manager") as mock_manager:
 
-            mock_manager.get_healthy_workers.return_value = ["worker-1"]
-            mock_manager.forward_request = mock_forward_request
-            mock_manager.get_worker.return_value = WorkerInfo(
-                worker_id="worker-1",
-                model="test-model",
-                url="http://localhost:8001/v1",
-                available_memory=1000000,
-                current_load=10,
-                cached_prefixes=["Hello"],
-            )
+                async def mock_forward_request(*args, **kwargs):
+                    return {
+                        "id": "chatcmpl-test",
+                        "choices": [{"message": {"content": "Hello!"}}],
+                    }
 
-            with patch("openjiuwentools.infer_router.api.server.router") as mock_router:
-                mock_router.route.return_value = "worker-1"
-                mock_router.route_to_workers.return_value = ("worker-1", None)
+                mock_manager.get_healthy_workers.return_value = ["worker-1"]
+                mock_manager.forward_request = mock_forward_request
+                mock_manager.get_worker.return_value = WorkerInfo(
+                    worker_id="worker-1",
+                    model="test-model",
+                    url="http://localhost:8001/v1",
+                    available_memory=1000000,
+                    current_load=10,
+                    cached_prefixes=["Hello"],
+                )
 
-                with patch("openjiuwentools.infer_router.api.server.circuit_breaker") as mock_cb:
-                    mock_cb.return_value.is_closed = True
+                with patch("openjiuwentools.infer_router.api.server.router") as mock_router:
+                    mock_router.route.return_value = "worker-1"
+                    mock_router.route_to_workers.return_value = ("worker-1", None)
 
-                    response = client.post(
-                        "/v1/chat/completions",
-                        json={
-                            "model": "test-model",
-                            "messages": [{"role": "user", "content": "Hello"}],
-                        },
-                    )
+                    with patch("openjiuwentools.infer_router.api.server.circuit_breaker") as mock_cb:
+                        mock_cb.return_value.is_closed = True
 
-                    assert response.status_code == 200
-                    data = response.json()
-                    assert "id" in data
-                    assert "choices" in data
+                        response = client.post(
+                            "/v1/chat/completions",
+                            json={
+                                "model": "test-model",
+                                "messages": [{"role": "user", "content": "Hello"}],
+                            },
+                        )
+
+                        assert response.status_code == 200
+                        data = response.json()
+                        assert "id" in data
+                        assert "choices" in data
 
 
 def test_chat_completions_with_agent_hints(client):
     """测试带有Agent Hints的聊天完成请求"""
-    with patch("openjiuwentools.infer_router.api.server.settings") as mock_settings:
-        mock_settings.enable_auth = False
+    with patch("openjiuwentools.infer_router.api.auth.settings") as mock_auth_settings:
+        mock_auth_settings.enable_auth = False
 
-        with patch("openjiuwentools.infer_router.api.server.worker_manager") as mock_manager:
+        with patch("openjiuwentools.infer_router.api.server.settings") as mock_settings:
+            mock_settings.enable_auth = False
 
-            async def mock_forward_request(*args, **kwargs):
-                return {
-                    "id": "chatcmpl-test",
-                    "choices": [{"message": {"content": "Hello!"}}],
-                }
+            with patch("openjiuwentools.infer_router.api.server.worker_manager") as mock_manager:
 
-            mock_manager.get_healthy_workers.return_value = ["worker-1"]
-            mock_manager.forward_request = mock_forward_request
-            mock_manager.get_worker.return_value = WorkerInfo(
-                worker_id="worker-1",
-                model="test-model",
-                url="http://localhost:8001/v1",
-                available_memory=1000000,
-                current_load=10,
-                cached_prefixes=["Hello"],
-            )
+                async def mock_forward_request(*args, **kwargs):
+                    return {
+                        "id": "chatcmpl-test",
+                        "choices": [{"message": {"content": "Hello!"}}],
+                    }
 
-            with patch("openjiuwentools.infer_router.api.server.router") as mock_router:
-                mock_router.route.return_value = "worker-1"
-                mock_router.route_to_workers.return_value = ("worker-1", None)
+                mock_manager.get_healthy_workers.return_value = ["worker-1"]
+                mock_manager.forward_request = mock_forward_request
+                mock_manager.get_worker.return_value = WorkerInfo(
+                    worker_id="worker-1",
+                    model="test-model",
+                    url="http://localhost:8001/v1",
+                    available_memory=1000000,
+                    current_load=10,
+                    cached_prefixes=["Hello"],
+                )
 
-                with patch("openjiuwentools.infer_router.api.server.circuit_breaker") as mock_cb:
-                    mock_cb.return_value.is_closed = True
+                with patch("openjiuwentools.infer_router.api.server.router") as mock_router:
+                    mock_router.route.return_value = "worker-1"
+                    mock_router.route_to_workers.return_value = ("worker-1", None)
 
-                    response = client.post(
-                        "/v1/chat/completions",
-                        json={
-                            "model": "test-model",
-                            "messages": [{"role": "user", "content": "Hello"}],
-                            "jiuwenext": {
-                                "agent_hints": {
-                                    "priority": 10,
-                                    "estimated_output_tokens": 100,
-                                    "next_turn_prefill": True,
-                                }
+                    with patch("openjiuwentools.infer_router.api.server.circuit_breaker") as mock_cb:
+                        mock_cb.return_value.is_closed = True
+
+                        response = client.post(
+                            "/v1/chat/completions",
+                            json={
+                                "model": "test-model",
+                                "messages": [{"role": "user", "content": "Hello"}],
+                                "jiuwenext": {
+                                    "agent_hints": {
+                                        "priority": 10,
+                                        "estimated_output_tokens": 100,
+                                        "next_turn_prefill": True,
+                                    }
+                                },
                             },
-                        },
-                    )
+                        )
 
-                    assert response.status_code == 200
+                        assert response.status_code == 200
 
 
 def test_metrics_endpoint(client):
     """测试指标端点"""
-    response = client.get("/metrics")
+    with patch("openjiuwentools.infer_router.api.auth.settings") as mock_auth_settings:
+        mock_auth_settings.enable_auth = False
+        response = client.get("/metrics")
     assert response.status_code == 200
 
 
 def test_performance_monitor_endpoint(client):
     """测试性能监控端点"""
     # 使用 metrics 端点替代不存在的 performance-monitor 端点
-    response = client.get("/metrics")
+    with patch("openjiuwentools.infer_router.api.auth.settings") as mock_auth_settings:
+        mock_auth_settings.enable_auth = False
+        response = client.get("/metrics")
     assert response.status_code == 200
 
 
@@ -321,53 +331,56 @@ async def test_health_check_failed_workers():
 @pytest.mark.asyncio
 async def test_concurrent_requests(client):
     """测试并发请求"""
-    with patch("openjiuwentools.infer_router.api.server.settings") as mock_settings:
-        mock_settings.enable_auth = False
+    with patch("openjiuwentools.infer_router.api.auth.settings") as mock_auth_settings:
+        mock_auth_settings.enable_auth = False
 
-        # 模拟工作器管理器
-        with patch("openjiuwentools.infer_router.api.server.worker_manager") as mock_manager:
+        with patch("openjiuwentools.infer_router.api.server.settings") as mock_settings:
+            mock_settings.enable_auth = False
 
-            async def mock_forward_request(*args, **kwargs):
-                return {
-                    "id": "chatcmpl-test",
-                    "choices": [{"message": {"content": "Hello!"}}],
-                }
+            # 模拟工作器管理器
+            with patch("openjiuwentools.infer_router.api.server.worker_manager") as mock_manager:
 
-            mock_manager.get_healthy_workers.return_value = ["worker-1"]
-            mock_manager.forward_request = mock_forward_request
-            mock_manager.get_worker.return_value = WorkerInfo(
-                worker_id="worker-1",
-                model="test-model",
-                url="http://localhost:8001/v1",
-                available_memory=1000000,
-                current_load=10,
-                cached_prefixes=["Hello"],
-            )
+                async def mock_forward_request(*args, **kwargs):
+                    return {
+                        "id": "chatcmpl-test",
+                        "choices": [{"message": {"content": "Hello!"}}],
+                    }
 
-            with patch("openjiuwentools.infer_router.api.server.router") as mock_router:
-                mock_router.route.return_value = "worker-1"
-                mock_router.route_to_workers.return_value = ("worker-1", None)
+                mock_manager.get_healthy_workers.return_value = ["worker-1"]
+                mock_manager.forward_request = mock_forward_request
+                mock_manager.get_worker.return_value = WorkerInfo(
+                    worker_id="worker-1",
+                    model="test-model",
+                    url="http://localhost:8001/v1",
+                    available_memory=1000000,
+                    current_load=10,
+                    cached_prefixes=["Hello"],
+                )
 
-                with patch("openjiuwentools.infer_router.api.server.circuit_breaker") as mock_cb:
-                    mock_cb.return_value.is_closed = True
+                with patch("openjiuwentools.infer_router.api.server.router") as mock_router:
+                    mock_router.route.return_value = "worker-1"
+                    mock_router.route_to_workers.return_value = ("worker-1", None)
 
-                    # 发送多个并发请求
-                    async def send_request():
-                        response = client.post(
-                            "/v1/chat/completions",
-                            json={
-                                "model": "test-model",
-                                "messages": [{"role": "user", "content": "Hello"}],
-                            },
+                    with patch("openjiuwentools.infer_router.api.server.circuit_breaker") as mock_cb:
+                        mock_cb.return_value.is_closed = True
+
+                        # 发送多个并发请求
+                        async def send_request():
+                            response = client.post(
+                                "/v1/chat/completions",
+                                json={
+                                    "model": "test-model",
+                                    "messages": [{"role": "user", "content": "Hello"}],
+                                },
+                            )
+                            return response.status_code
+
+                        # 并发发送5个请求
+                        tasks = [send_request() for _ in range(5)]
+                        status_codes = await asyncio.gather(*tasks)
+
+                        # 大部分请求应该成功，允许少数失败（熔断器可能偶尔触发）
+                        success_count = sum(1 for code in status_codes if code == 200)
+                        assert success_count >= 3, (
+                            f"只有 {success_count}/5 请求成功，状态码: {status_codes}"
                         )
-                        return response.status_code
-
-                    # 并发发送5个请求
-                    tasks = [send_request() for _ in range(5)]
-                    status_codes = await asyncio.gather(*tasks)
-
-                    # 大部分请求应该成功，允许少数失败（熔断器可能偶尔触发）
-                    success_count = sum(1 for code in status_codes if code == 200)
-                    assert success_count >= 3, (
-                        f"只有 {success_count}/5 请求成功，状态码: {status_codes}"
-                    )

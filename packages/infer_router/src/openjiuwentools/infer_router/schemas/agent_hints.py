@@ -7,7 +7,14 @@ from pydantic import BaseModel, Field, field_validator
 _MAX_MESSAGES = 256
 _MAX_CONTENT_CHARS = 512_000
 _MAX_PROMPT_CHARS = 1_000_000
+_MAX_PROMPT_TOKENS = _MAX_PROMPT_CHARS
 _MAX_TOKENS_LIMIT = 1_000_000
+
+
+def _raise_if_exceeds_content_chars(text: str, label: str) -> None:
+    """超过单条内容长度上限时抛出 ValueError"""
+    if len(text) > _MAX_CONTENT_CHARS:
+        raise ValueError(f"{label} exceeds maximum length of {_MAX_CONTENT_CHARS} characters")
 
 
 class CacheControl(BaseModel):
@@ -61,13 +68,21 @@ class ChatCompletionRequest(BaseModel):
     @field_validator("messages")
     @classmethod
     def _limit_message_content_length(cls, v: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """限制单条消息 content 字符串长度"""
+        """限制单条消息 content 长度（字符串或多模态 parts 中的文本）"""
         for msg in v:
             if not isinstance(msg, dict):
                 continue
             content = msg.get("content")
-            if isinstance(content, str) and len(content) > _MAX_CONTENT_CHARS:
-                raise ValueError(f"message content exceeds maximum length of {_MAX_CONTENT_CHARS} characters")
+            if isinstance(content, str):
+                _raise_if_exceeds_content_chars(content, "message content")
+            elif isinstance(content, list):
+                for part in content:
+                    if isinstance(part, str):
+                        _raise_if_exceeds_content_chars(part, "message content")
+                    elif isinstance(part, dict):
+                        text = part.get("text")
+                        if isinstance(text, str):
+                            _raise_if_exceeds_content_chars(text, "message content")
         return v
 
 
@@ -92,9 +107,31 @@ class CompletionRequest(BaseModel):
     @field_validator("prompt")
     @classmethod
     def _limit_prompt_length(cls, v: str | list[int]) -> str | list[int]:
-        """限制文本提示长度"""
+        """限制文本提示/token ID 列表长度"""
         if isinstance(v, str) and len(v) > _MAX_PROMPT_CHARS:
             raise ValueError(f"prompt exceeds maximum length of {_MAX_PROMPT_CHARS} characters")
+        if isinstance(v, list) and len(v) > _MAX_PROMPT_TOKENS:
+            raise ValueError(f"prompt exceeds maximum length of {_MAX_PROMPT_TOKENS} tokens")
+        return v
+
+    @field_validator("stop")
+    @classmethod
+    def _limit_stop_length(cls, v: str | list[str] | None) -> str | list[str] | None:
+        """限制 stop 序列长度（字符串视为单个序列）"""
+        if isinstance(v, str):
+            _raise_if_exceeds_content_chars(v, "stop sequence")
+        elif isinstance(v, list):
+            for seq in v:
+                if isinstance(seq, str):
+                    _raise_if_exceeds_content_chars(seq, "stop sequence")
+        return v
+
+    @field_validator("suffix")
+    @classmethod
+    def _limit_suffix_length(cls, v: str | None) -> str | None:
+        """限制 suffix 长度"""
+        if isinstance(v, str):
+            _raise_if_exceeds_content_chars(v, "suffix")
         return v
 
 

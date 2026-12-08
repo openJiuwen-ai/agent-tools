@@ -11,7 +11,13 @@ API 支持 API 密钥认证，认证方式有两种：
 1. 通过 `X-API-Key` 请求头
 2. 通过 `Authorization: Bearer <api_key>` 请求头
 
-认证可以通过配置文件中的 `enable_auth` 参数启用或禁用。
+认证默认开启（`enable_auth: true`），且必须配置 `api_key`（或 `API_KEY`
+环境变量）：认证开启但 `api_key` 为空时，Router 会拒绝启动（fail closed）。
+除健康检查接口 `GET /health` 外，所有端点（包括 `/v1/models`、
+`/v1/chat/completions`、`/v1/completions` 和 `/metrics`）都需要认证。
+
+认证可以通过配置文件中的 `enable_auth` 参数启用或禁用（仅绑定回环地址时
+允许显式关闭认证）。
 
 ## 接口列表
 

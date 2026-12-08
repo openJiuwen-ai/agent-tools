@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from dotenv import dotenv_values
 from pydantic_settings import BaseSettings
 
 
@@ -50,23 +51,40 @@ def flatten_config(config: dict[str, Any], parent_key: str = "") -> dict[str, An
     return dict(items)
 
 
-def _remove_env_overridden_keys(flat_config: dict[str, Any]) -> dict[str, Any]:
-    """显式合并：环境变量优先，移除被环境变量覆盖的 YAML 键
+def _collect_overriding_source_keys() -> set[str]:
+    """收集更高优先级配置源（环境变量与 dotenv 文件）中已定义的键
 
-    pydantic-settings 中 init kwargs 的优先级高于 env_settings，若直接把 YAML
-    展开为 Settings 构造参数，YAML 中的 enable_auth/api_key 等键会覆盖
-    ENABLE_AUTH/API_KEY 等环境变量。这里先删除与环境变量同名（大小写不敏感）
-    的 YAML 键，使其回落到 env_settings 优先级链路。
+    Returns:
+        set[str]: 小写化后的键名集合，用于大小写不敏感的覆盖判断
+
+    """
+    overridden = {key.casefold() for key in os.environ}
+    env_file = Settings.model_config.get("env_file")
+    if env_file:
+        overridden.update(key.casefold() for key in dotenv_values(env_file))
+    return overridden
+
+
+def _remove_env_overridden_keys(flat_config: dict[str, Any]) -> dict[str, Any]:
+    """显式合并：环境变量与 dotenv 文件优先，移除被覆盖的 YAML 键
+
+    pydantic-settings 中 init kwargs 的优先级高于 env_settings 与 dotenv_settings，
+    若直接把 YAML 展开为 Settings 构造参数，YAML 中的 enable_auth/api_key 等键会覆盖
+    ENABLE_AUTH/API_KEY 等环境变量以及 .env 文件中的同名配置。这里先删除与环境变量
+    （pydantic-settings 默认 case_sensitive=False，任意大小写变体均视为覆盖）或
+    dotenv 文件（Settings 的 env_file，默认 .env）中定义的同名 YAML 键，使其回落到
+    env_settings/dotenv_settings 优先级链路。
 
     Args:
         flat_config: 扁平化后的 YAML 配置
 
     Returns:
-        dict[str, Any]: 去除被环境变量覆盖的键后的配置
+        dict[str, Any]: 去除被环境变量/dotenv 覆盖的键后的配置
 
     """
+    overridden_keys = _collect_overriding_source_keys()
     for key in list(flat_config.keys()):
-        if key.upper() in os.environ:
+        if key.casefold() in overridden_keys:
             del flat_config[key]
     return flat_config
 

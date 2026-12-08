@@ -6,8 +6,9 @@ LG2Jiuwen 服务接口
 
 import asyncio
 import os
-import subprocess
 import platform
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -168,22 +169,30 @@ def _get_base_dir() -> str:
 def _resolve_path_under_base(raw_path: str) -> str:
     """将用户提供的相对路径解析并限制在 BASE_DIR 内
 
-    拒绝 ".." 目录段与符号链接逃逸（realpath + commonpath 包含校验）
+    显式拒绝绝对路径、".." 目录段与符号链接逃逸（realpath + commonpath 包含校验）
 
     Args:
-        raw_path: 用户提供的路径
+        raw_path: 用户提供的相对路径
 
     Returns:
         str: 规范化后的绝对路径（保证位于 BASE_DIR 内）
 
     Raises:
-        ValueError: 路径包含 ".." 或逃逸出 BASE_DIR
+        ValueError: 路径为绝对路径、包含 ".." 或逃逸出 BASE_DIR
+
     """
+    if not raw_path or not isinstance(raw_path, str):
+        raise ValueError("path must be a non-empty string")
+
     base_real = os.path.realpath(_get_base_dir())
 
-    if os.path.altsep:
-        raw_path = raw_path.replace(os.path.altsep, os.path.sep)
-    segments = [seg for seg in raw_path.split(os.path.sep) if seg not in ("", ".")]
+    normalized = raw_path.replace(os.path.altsep, os.path.sep) if os.path.altsep else raw_path
+    # 拒绝任何形式的绝对路径（含 POSIX 前导 "/"、Windows 前导 "\" 或盘符路径）
+    drive, _ = os.path.splitdrive(normalized)
+    if drive or os.path.isabs(normalized) or normalized.startswith(("/", "\\")):
+        raise ValueError(f"absolute path is not allowed: {raw_path}")
+
+    segments = [seg for seg in normalized.split(os.path.sep) if seg not in ("", ".")]
     if ".." in segments:
         raise ValueError("path traversal ('..') is not allowed")
 
@@ -237,33 +246,46 @@ def get_file_content(file_path: str) -> str:
         return f.read()
 
 
+def _get_venv_python() -> str:
+    """返回工作目录下 .venv 中的 Python 解释器路径，不存在时回退当前解释器"""
+    venv_dir = Path(os.getcwd()) / ".venv"
+    if platform.system().lower() == "windows":
+        candidate = venv_dir / "Scripts" / "python.exe"
+    else:
+        candidate = venv_dir / "bin" / "python"
+    if candidate.is_file():
+        return str(candidate)
+    return sys.executable
+
+
 def run(source_path: str) -> str:
     """运行指定的Python文件或目录下的main.py文件"""
     source_path = _resolve_path_under_base(source_path)
     if not os.path.exists(source_path):
         raise ValueError(f"{source_path} does not exist")
 
-    cmd = f"source {os.path.join(os.getcwd(),".venv/bin/activate")}"
-    if platform.system().lower() == "windows":
-        cmd = f"{os.path.join(os.getcwd(),".venv/Scripts/activate.bat")}"
-    shell = os.getenv("SHELL",None)
     if Path(source_path).is_dir():
-        if not os.path.exists(os.path.join(source_path,"main.py")):
+        main_file = os.path.join(source_path, "main.py")
+        if not os.path.exists(main_file):
             raise ValueError(f"{source_path} is a directory but does not contain main.py")
-        main_file = os.path.join(source_path,"main.py")
-        result = subprocess.run(
-            f"{cmd} && python {main_file}", shell=True, executable=shell, cwd=source_path, capture_output=True
-        )
+        target_file = main_file
+        work_dir = source_path
     elif source_path.endswith(".py"):
-        result = subprocess.run(
-            f"{cmd} && python {source_path}",
-            shell=True,
-            executable=shell,
-            cwd=os.path.dirname(source_path),
-            capture_output=True,
-        )
+        target_file = source_path
+        work_dir = os.path.dirname(source_path)
     else:
         raise ValueError(f"{source_path} is not a directory or a Python file")
+
+    python_exe = _get_venv_python()
+    result = subprocess.run(  # noqa: S603
+        [python_exe, target_file],
+        shell=False,
+        cwd=work_dir,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        stderr = result.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"execution failed (exit {result.returncode}): {stderr}")
 
     return result.stdout.decode("utf-8")
 

@@ -44,26 +44,29 @@ def _check_result_size(value):
     return value
 
 
-def _safe_calculate(node, depth: int = 0):
+def safe_calculate(node, depth: int = 0):
     """基于 AST 白名单的安全算术求值（不使用 eval）"""
     if depth > _MAX_AST_DEPTH:
         raise ValueError("expression is too deeply nested")
     if isinstance(node, ast.Expression):
-        return _safe_calculate(node.body, depth + 1)
+        return safe_calculate(node.body, depth + 1)
     if isinstance(node, ast.Constant):
         # 拒绝 bool/字符串/字节/复数等非算术常量
         if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
             raise ValueError(f"unsupported constant type: {type(node.value).__name__}")
         return _check_result_size(node.value)
     if isinstance(node, ast.BinOp) and type(node.op) in _BIN_OPS:
-        left = _safe_calculate(node.left, depth + 1)
-        right = _safe_calculate(node.right, depth + 1)
+        left = safe_calculate(node.left, depth + 1)
+        right = safe_calculate(node.right, depth + 1)
         if isinstance(node.op, ast.Pow) and abs(right) > _MAX_EXPONENT:
             raise ValueError("exponent is too large")
         return _check_result_size(_BIN_OPS[type(node.op)](left, right))
     if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
-        return _check_result_size(_UNARY_OPS[type(node.op)](_safe_calculate(node.operand, depth + 1)))
+        return _check_result_size(_UNARY_OPS[type(node.op)](safe_calculate(node.operand, depth + 1)))
     raise ValueError(f"unsupported syntax: {type(node).__name__}")
+
+
+_safe_calculate = safe_calculate
 
 
 def _evaluate_expression(expression: str) -> str:
@@ -72,7 +75,7 @@ def _evaluate_expression(expression: str) -> str:
         if not isinstance(expression, str) or len(expression) > _MAX_EXPRESSION_LENGTH:
             raise ValueError("expression is too long or not a string")
         tree = ast.parse(expression, mode="eval")
-        result = _safe_calculate(tree)
+        result = safe_calculate(tree)
         return str(result)
     except Exception as e:
         return f'计算失败：{e}'

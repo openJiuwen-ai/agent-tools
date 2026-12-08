@@ -1,9 +1,15 @@
 """测试数据模型"""
 
+import pytest
+from pydantic import ValidationError
+
 from openjiuwentools.infer_router.schemas.agent_hints import (
+    _MAX_CONTENT_CHARS,
+    _MAX_PROMPT_TOKENS,
     AgentHints,
     CacheControl,
     ChatCompletionRequest,
+    CompletionRequest,
     JWExt,
     RouteHint,
     WorkerInfo,
@@ -218,3 +224,74 @@ def test_route_hint_with_new_fields():
     assert route_hint.prefix_id == "prefix-123"
     assert route_hint.total_requests == 10
     assert route_hint.iat == 250
+
+
+def test_chat_completion_request_rejects_oversized_multimodal_text_part():
+    """多模态 content 中超长 text 应触发校验错误"""
+    long_text = "x" * (_MAX_CONTENT_CHARS + 1)
+
+    with pytest.raises(ValidationError):
+        ChatCompletionRequest(
+            model="test-model",
+            messages=[{"role": "user", "content": [{"type": "text", "text": long_text}]}],
+        )
+
+    # parts 中的裸字符串元素同样受限制
+    with pytest.raises(ValidationError):
+        ChatCompletionRequest(
+            model="test-model",
+            messages=[{"role": "user", "content": [long_text]}],
+        )
+
+
+def test_chat_completion_request_accepts_normal_multimodal_parts():
+    """正常长度的多模态 parts 应通过校验"""
+    request = ChatCompletionRequest(
+        model="test-model",
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Hello"},
+                    "plain-string-part",
+                ],
+            }
+        ],
+    )
+
+    assert request.messages[0]["content"][0]["text"] == "Hello"
+    assert request.messages[0]["content"][1] == "plain-string-part"
+
+
+def test_completion_request_rejects_oversized_prompt_token_list():
+    """prompt 为 token ID 列表时应限制 token 数量"""
+    with pytest.raises(ValidationError):
+        CompletionRequest(model="test-model", prompt=[1] * (_MAX_PROMPT_TOKENS + 1))
+
+
+def test_completion_request_accepts_reasonable_stop_and_suffix():
+    """正常长度的 prompt/stop/suffix 应通过校验"""
+    request = CompletionRequest(
+        model="test-model",
+        prompt=[1, 2, 3],
+        stop=["a", "b"],
+        suffix="end",
+    )
+
+    assert request.prompt == [1, 2, 3]
+    assert request.stop == ["a", "b"]
+    assert request.suffix == "end"
+
+
+def test_completion_request_rejects_oversized_stop_and_suffix():
+    """stop 每个元素与 suffix 超长时应触发校验错误"""
+    long_text = "x" * (_MAX_CONTENT_CHARS + 1)
+
+    with pytest.raises(ValidationError):
+        CompletionRequest(model="test-model", prompt="hello", stop=long_text)
+
+    with pytest.raises(ValidationError):
+        CompletionRequest(model="test-model", prompt="hello", stop=["ok", long_text])
+
+    with pytest.raises(ValidationError):
+        CompletionRequest(model="test-model", prompt="hello", suffix=long_text)

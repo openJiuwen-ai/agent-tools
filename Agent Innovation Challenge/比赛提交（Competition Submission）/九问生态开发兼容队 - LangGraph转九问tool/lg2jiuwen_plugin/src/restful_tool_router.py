@@ -7,6 +7,7 @@ Plugin Server - 主应用文件
 模块化插件路由架构
 """
 import datetime
+import hmac
 import os
 import traceback
 from typing import Optional
@@ -34,7 +35,7 @@ async def verify_plugin_api_key(
     provided = x_api_key
     if not provided and authorization and authorization.startswith("Bearer "):
         provided = authorization[len("Bearer "):]
-    if not provided or provided != expected:
+    if not provided or not hmac.compare_digest(provided, expected):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="invalid or missing API key",

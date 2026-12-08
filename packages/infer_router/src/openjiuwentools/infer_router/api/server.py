@@ -5,9 +5,9 @@ import json
 import os
 import time
 import uuid
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import AsyncGenerator, Callable
 
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -40,7 +40,10 @@ from openjiuwentools.infer_router.monitoring.performance_stats import (
 from openjiuwentools.infer_router.preprocess.preprocessor import Preprocessor
 from openjiuwentools.infer_router.routing.router import Router
 from openjiuwentools.infer_router.schedule.scheduler import Scheduler
-from openjiuwentools.infer_router.schemas.agent_hints import ChatCompletionRequest, CompletionRequest
+from openjiuwentools.infer_router.schemas.agent_hints import (
+    ChatCompletionRequest,
+    CompletionRequest,
+)
 from openjiuwentools.infer_router.worker.worker_manager import WorkerManager
 from openjiuwentools.infer_router.worker.workload_manager import WorkloadManager
 
@@ -1336,7 +1339,7 @@ def register_routes(app: FastAPI):
                             count_value = sample.value
 
                             # 确保是有效的计数值
-                            if isinstance(count_value, (int, float)) and count_value > 0:
+                            if isinstance(count_value, int | float) and count_value > 0:
                                 routed_total += count_value
 
                                 if worker_id not in worker_route_stats:
@@ -1504,7 +1507,9 @@ def create_app(cfg: Settings) -> FastAPI:
     if settings.kv_event_mode == "worker_event":
         from openjiuwentools.infer_router.kv_cache.kv_event_handler import KVEventHandler
         from openjiuwentools.infer_router.worker.metrics_handler import MetricsHandler
-        from openjiuwentools.infer_router.worker.worker_event_subscriber import WorkerEventSubscriber
+        from openjiuwentools.infer_router.worker.worker_event_subscriber import (
+            WorkerEventSubscriber,
+        )
 
         event_subscriber = WorkerEventSubscriber()
         event_subscriber.register_handler("kv_events", KVEventHandler(event_manager))
@@ -1720,6 +1725,13 @@ def main():
         raise SystemExit(
             "refusing to start: non-loopback host with authentication disabled "
             "(set ENABLE_AUTH=true with API_KEY configured, or bind to a loopback host)"
+        )
+
+    # 启动断言（fail closed）：启用认证但未配置 API 密钥时拒绝启动，避免所有请求被拒绝
+    if cfg.enable_auth and not cfg.api_key:
+        raise SystemExit(
+            "refusing to start: authentication enabled but API key is empty "
+            "(set API_KEY via environment, .env, or YAML config)"
         )
 
     if workers > 1:

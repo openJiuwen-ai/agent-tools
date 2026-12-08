@@ -28,7 +28,7 @@ pip install openjiuwentools-infer-router[etcd]
 from openjiuwentools.infer_router.api.server import app
 import uvicorn
 
-uvicorn.run(app, host="0.0.0.0", port=8000)
+uvicorn.run(app, host="127.0.0.1", port=8000)
 ```
 
 ## Configuration
@@ -39,6 +39,11 @@ Set environment variables or create `.env` file:
 WORKER_DISCOVERY_TYPE=config
 WORKER_CONFIG_PATH=workers.yaml
 ```
+
+Security defaults: the Router binds to `127.0.0.1` and `enable_auth` is `true`
+by default. When `enable_auth` is enabled you must configure `api_key`
+(e.g. via the `API_KEY` environment variable); startup is refused otherwise
+(fail closed).
 
 ## Documentation
 
