@@ -45,11 +45,22 @@ class TokenizerManager:
     确保与vllm/sglang工作器生成的token id序列一致。
     """
 
-    def __init__(self, load_from_file: bool = False, local_dir: str | None = None):
+    def __init__(
+        self,
+        load_from_file: bool = False,
+        local_dir: str | None = None,
+        trust_remote_code: bool | None = None,
+    ):
         self._tokenizers: dict[str, Any] = {}
         self._lock = Lock()
         self._load_from_file = load_from_file
         self._local_dir = local_dir or settings.tokenizer_local_dir
+        if trust_remote_code is None:
+            self._trust_remote_code = bool(
+                getattr(settings, "tokenizer_trust_remote_code", False)
+            )
+        else:
+            self._trust_remote_code = bool(trust_remote_code)
         self._prefix_cache_enabled = bool(getattr(settings, "tokenizer_prefix_cache_enabled", True))
         self._prefix_cache_max_entries = max(
             1,
@@ -169,7 +180,7 @@ class TokenizerManager:
 
                 tokenizer = AutoTokenizer.from_pretrained(
                     tokenizer_path,
-                    trust_remote_code=True,
+                    trust_remote_code=self._trust_remote_code,
                     use_fast=True,
                 )
 
@@ -201,25 +212,20 @@ class TokenizerManager:
         if os.path.isabs(model) and os.path.exists(model):
             return model
 
-        # 如果配置了本地目录，尝试在本地目录中查找
+        # 如果配置了本地目录，尝试在本地目录中查找（防止路径穿越逃出 local_dir）
         if self._local_dir:
-            local_path = os.path.join(self._local_dir, model)
-            if os.path.exists(local_path):
-                logger.info(f"Found tokenizer in local directory: {local_path}")
-                return local_path
-
-        # 检查相对路径是否存在
-        if os.path.exists(model):
-            return model
-
-        # 检查相对路径拼接本地目录
-        if self._local_dir:
-            # 尝试多种命名格式
+            base_dir = os.path.realpath(self._local_dir)
             for suffix in ["", "-tokenizer", "_tokenizer", "/tokenizer"]:
-                local_path = os.path.join(self._local_dir, model + suffix)
-                if os.path.exists(local_path):
-                    logger.info(f"Found tokenizer in local directory: {local_path}")
-                    return local_path
+                candidate = os.path.realpath(os.path.join(base_dir, model + suffix))
+                in_base = candidate == base_dir or candidate.startswith(base_dir + os.sep)
+                if in_base and os.path.exists(candidate):
+                    logger.info(f"Found tokenizer in local directory: {candidate}")
+                    return candidate
+
+        # 检查相对路径是否存在（仅允许非穿越的相对路径）
+        if not os.path.isabs(model) and ".." not in model.replace("\\", "/").split("/"):
+            if os.path.exists(model):
+                return model
 
         # 检查环境变量中的HF token
         hf_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
