@@ -14,7 +14,8 @@ def main() -> None:
 
     # Some Windows environments reserve/deny binding to certain ports.
     # Default to a higher port; you can also set WEB_SCRAPER_PORT=0 to let OS pick a free port.
-    host = os.environ.get("WEB_SCRAPER_HOST", "0.0.0.0")
+    # 安全默认：仅监听回环地址；如需对外暴露，请显式设置 WEB_SCRAPER_HOST=0.0.0.0 并配合网关/认证。
+    host = os.environ.get("WEB_SCRAPER_HOST", "127.0.0.1")
     port = int(os.environ.get("WEB_SCRAPER_PORT", "18086"))
     uvicorn.run(
         "webscraper_tool.app:app",

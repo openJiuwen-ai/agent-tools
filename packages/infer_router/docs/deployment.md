@@ -45,13 +45,14 @@ Worker 配置分开管理。
 
 ```yaml
 # 服务器配置
-host: 0.0.0.0
+host: 127.0.0.1  # 默认仅监听回环地址；对外暴露请改绑并配合网关
 port: 8000
 log_level: info
 
 # 认证配置
-enable_auth: false
-api_key: your-api-key
+# enable_auth 默认 true；开启时必须配置 api_key，否则 Router 启动失败（fail closed）
+enable_auth: true
+api_key: your-api-key  # 必须设置：认证开启且 api_key 为空时拒绝启动
 
 # 调度配置
 default_scheduling_strategy: FCFS  # FCFS, LCFS, WSPT, PRIORITY
@@ -412,8 +413,8 @@ jiuwen-infer-router --config config.yaml
 # 使用环境变量
 CONFIG_PATH=config.yaml jiuwen-infer-router
 
-# 使用命令行参数覆盖配置
-jiuwen-infer-router --host 0.0.0.0 --port 8080 --log-level debug
+# 使用命令行参数覆盖配置（绑定非回环地址时，需同步配置 ENABLE_AUTH=true 与 API_KEY）
+jiuwen-infer-router --host 127.0.0.1 --port 8080 --log-level debug
 
 # 使用 Python 模块方式运行
 python -m openjiuwentools.infer_router.api.server --config config.yaml
@@ -426,9 +427,12 @@ python -m openjiuwentools.infer_router.api.server --config config.yaml
 配置加载优先级（从高到低）：
 
 1. 命令行参数（`--host`, `--port`, `--log-level`）
-2. 环境变量
+2. 环境变量与 `.env` 文件
 3. YAML 配置文件
 4. 默认值
+
+YAML 中与环境变量（任意大小写变体）或 `.env` 文件同名的键会被忽略，
+以避免 YAML 覆盖更高优先级的配置源。
 
 ## 环境变量
 
@@ -437,11 +441,11 @@ python -m openjiuwentools.infer_router.api.server --config config.yaml
 | 环境变量 | 描述 | 默认值 |
 |---------|------|-------|
 | `CONFIG_PATH` | 配置文件路径 | `config.yaml` |
-| `HOST` | 服务器主机 | `0.0.0.0` |
+| `HOST` | 服务器主机 | `127.0.0.1` |
 | `PORT` | 服务器端口 | `8000` |
 | `LOG_LEVEL` | 日志级别 | `info` |
-| `ENABLE_AUTH` | 是否启用认证 | `false` |
-| `API_KEY` | API 密钥 | `None` |
+| `ENABLE_AUTH` | 是否启用认证 | `true` |
+| `API_KEY` | API 密钥（认证开启时必须设置，否则拒绝启动） | `None` |
 | `DEFAULT_SCHEDULING_STRATEGY` | 调度策略 | `FCFS` |
 | `LOAD_BALANCING_ALGORITHM` | 负载均衡算法 | `weighted` |
 | `KV_CACHE_MAX_BLOCKS` | KV缓存最大块数 | `1000` |

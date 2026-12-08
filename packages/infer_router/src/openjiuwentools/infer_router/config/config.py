@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from dotenv import dotenv_values
 from pydantic_settings import BaseSettings
 
 
@@ -50,11 +51,49 @@ def flatten_config(config: dict[str, Any], parent_key: str = "") -> dict[str, An
     return dict(items)
 
 
+def _collect_overriding_source_keys() -> set[str]:
+    """收集更高优先级配置源（环境变量与 dotenv 文件）中已定义的键
+
+    Returns:
+        set[str]: 小写化后的键名集合，用于大小写不敏感的覆盖判断
+
+    """
+    overridden = {key.casefold() for key in os.environ}
+    env_file = Settings.model_config.get("env_file")
+    if env_file:
+        overridden.update(key.casefold() for key in dotenv_values(env_file))
+    return overridden
+
+
+def _remove_env_overridden_keys(flat_config: dict[str, Any]) -> dict[str, Any]:
+    """显式合并：环境变量与 dotenv 文件优先，移除被覆盖的 YAML 键
+
+    pydantic-settings 中 init kwargs 的优先级高于 env_settings 与 dotenv_settings，
+    若直接把 YAML 展开为 Settings 构造参数，YAML 中的 enable_auth/api_key 等键会覆盖
+    ENABLE_AUTH/API_KEY 等环境变量以及 .env 文件中的同名配置。这里先删除与环境变量
+    （pydantic-settings 默认 case_sensitive=False，任意大小写变体均视为覆盖）或
+    dotenv 文件（Settings 的 env_file，默认 .env）中定义的同名 YAML 键，使其回落到
+    env_settings/dotenv_settings 优先级链路。
+
+    Args:
+        flat_config: 扁平化后的 YAML 配置
+
+    Returns:
+        dict[str, Any]: 去除被环境变量/dotenv 覆盖的键后的配置
+
+    """
+    overridden_keys = _collect_overriding_source_keys()
+    for key in list(flat_config.keys()):
+        if key.casefold() in overridden_keys:
+            del flat_config[key]
+    return flat_config
+
+
 class Settings(BaseSettings):
     """系统配置类"""
 
     # 服务器配置
-    host: str = "0.0.0.0"
+    host: str = "127.0.0.1"  # 安全默认仅监听回环地址；对外暴露请显式配置并配合网关
     port: int = 8000
     log_level: str = "info"
 
@@ -137,8 +176,13 @@ class Settings(BaseSettings):
     kv_event_buffer_size: int = 1000  # 事件缓冲区大小
 
     # 认证配置
+    # 安全默认开启认证；未配置 api_key 时中间件默认拒绝所有请求（fail closed）。
+    # 仅当绑定回环地址时才允许显式关闭认证（启动断言见 api/server.py main()）。
     api_key: str | None = None
-    enable_auth: bool = False
+    enable_auth: bool = True
+
+    # 请求体大小限制（字节），超限返回 413
+    max_request_body_bytes: int = 4 * 1024 * 1024
 
     # 监控配置
     enable_metrics: bool = True
@@ -206,6 +250,8 @@ class Settings(BaseSettings):
     def from_yaml(cls, config_path: str | None = None) -> "Settings":
         """从 YAML 配置文件创建配置实例
 
+        优先级：环境变量 > YAML 配置文件 > 默认值
+
         Args:
             config_path: 配置文件路径
 
@@ -215,7 +261,7 @@ class Settings(BaseSettings):
         """
         yaml_config = load_yaml_config(config_path)
         if yaml_config:
-            flat_config = flatten_config(yaml_config)
+            flat_config = _remove_env_overridden_keys(flatten_config(yaml_config))
             return cls(**flat_config)
         return cls()
 
@@ -257,7 +303,7 @@ def create_settings(config_path: str | None = None) -> Settings:
     """
     yaml_config = load_yaml_config(config_path)
     if yaml_config:
-        flat_config = flatten_config(yaml_config)
+        flat_config = _remove_env_overridden_keys(flatten_config(yaml_config))
         return Settings(**flat_config)
     return Settings()
 

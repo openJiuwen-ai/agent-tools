@@ -1,12 +1,13 @@
 import asyncio
 import copy
+import ipaddress
 import json
 import os
 import time
 import uuid
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import AsyncGenerator, Callable
 
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -39,7 +40,10 @@ from openjiuwentools.infer_router.monitoring.performance_stats import (
 from openjiuwentools.infer_router.preprocess.preprocessor import Preprocessor
 from openjiuwentools.infer_router.routing.router import Router
 from openjiuwentools.infer_router.schedule.scheduler import Scheduler
-from openjiuwentools.infer_router.schemas.agent_hints import ChatCompletionRequest, CompletionRequest
+from openjiuwentools.infer_router.schemas.agent_hints import (
+    ChatCompletionRequest,
+    CompletionRequest,
+)
 from openjiuwentools.infer_router.worker.worker_manager import WorkerManager
 from openjiuwentools.infer_router.worker.workload_manager import WorkloadManager
 
@@ -1335,7 +1339,7 @@ def register_routes(app: FastAPI):
                             count_value = sample.value
 
                             # 确保是有效的计数值
-                            if isinstance(count_value, (int, float)) and count_value > 0:
+                            if isinstance(count_value, int | float) and count_value > 0:
                                 routed_total += count_value
 
                                 if worker_id not in worker_route_stats:
@@ -1383,6 +1387,71 @@ def register_routes(app: FastAPI):
         from prometheus_client import generate_latest
 
         return generate_latest()
+
+
+class BodySizeLimitMiddleware:
+    """请求体大小限制 ASGI 中间件
+
+    预检 Content-Length 头，并在流式读取请求体时累计字节数，
+    超过上限立即返回 413，避免超限请求被完整缓冲导致内存耗尽。
+    """
+
+    def __init__(self, app, max_body_bytes: int):
+        self.app = app
+        self.max_body_bytes = max_body_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        # 预检 Content-Length
+        declared = None
+        for name, value in scope.get("headers") or []:
+            if name == b"content-length":
+                try:
+                    declared = int(value.decode("latin-1"))
+                except ValueError:
+                    declared = None
+                break
+        if declared is not None and declared > self.max_body_bytes:
+            response = JSONResponse(
+                status_code=413,
+                content={"error": {"message": "Request body too large", "type": "request_too_large"}},
+            )
+            await response(scope, receive, send)
+            return
+
+        received = 0
+        exceeded = False
+
+        async def _receive():
+            nonlocal received, exceeded
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_body_bytes:
+                    exceeded = True
+                    # 截断请求体并提前结束，避免继续缓冲超限内容
+                    return {"type": "http.request", "body": b"", "more_body": False}
+            return message
+
+        async def _send(message):
+            if exceeded:
+                if message["type"] == "http.response.start":
+                    message = {
+                        "type": "http.response.start",
+                        "status": 413,
+                        "headers": [(b"content-type", b"application/json")],
+                    }
+                elif message["type"] == "http.response.body":
+                    message = {
+                        "type": "http.response.body",
+                        "body": b'{"error":{"message":"Request body too large","type":"request_too_large"}}',
+                    }
+            await send(message)
+
+        await self.app(scope, _receive, _send)
 
 
 def create_app(cfg: Settings) -> FastAPI:
@@ -1438,7 +1507,9 @@ def create_app(cfg: Settings) -> FastAPI:
     if settings.kv_event_mode == "worker_event":
         from openjiuwentools.infer_router.kv_cache.kv_event_handler import KVEventHandler
         from openjiuwentools.infer_router.worker.metrics_handler import MetricsHandler
-        from openjiuwentools.infer_router.worker.worker_event_subscriber import WorkerEventSubscriber
+        from openjiuwentools.infer_router.worker.worker_event_subscriber import (
+            WorkerEventSubscriber,
+        )
 
         event_subscriber = WorkerEventSubscriber()
         event_subscriber.register_handler("kv_events", KVEventHandler(event_manager))
@@ -1555,6 +1626,9 @@ def create_app(cfg: Settings) -> FastAPI:
         allow_headers=["*"],
     )
 
+    # 限制请求体大小（超限返回 413）
+    app.add_middleware(BodySizeLimitMiddleware, max_body_bytes=settings.max_request_body_bytes)
+
     # 添加认证中间件
     app.middleware("http")(api_key_auth_middleware)
 
@@ -1588,6 +1662,31 @@ def app_factory() -> FastAPI:
     cfg = create_settings()
     set_global_settings(cfg)
     return create_app(cfg)
+
+
+def _is_loopback_host(host: str) -> bool:
+    """判断绑定地址是否为回环地址（无法识别的地址按非回环处理，fail closed）"""
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host.lower() == "localhost"
+
+
+def validate_startup_config(host: str, cfg) -> None:
+    """启动安全基线断言（fail closed）：不满足时抛 ValueError，由 main 转成 SystemExit 退出。"""
+    # 启动断言（fail closed）：绑定非回环地址时必须启用认证，否则拒绝启动
+    if not _is_loopback_host(host) and not cfg.enable_auth:
+        raise ValueError(
+            "refusing to start: non-loopback host with authentication disabled "
+            "(set ENABLE_AUTH=true with API_KEY configured, or bind to a loopback host)"
+        )
+
+    # 启动断言（fail closed）：启用认证但未配置 API 密钥时拒绝启动，避免所有请求被拒绝
+    if cfg.enable_auth and not cfg.api_key:
+        raise ValueError(
+            "refusing to start: authentication enabled but API key is empty "
+            "(set API_KEY via environment, .env, or YAML config)"
+        )
 
 
 def main():
@@ -1637,6 +1736,11 @@ def main():
     port = args.port or cfg.port
     log_level = args.log_level or cfg.log_level
     workers = args.workers or getattr(cfg, "uvicorn_workers", 1)
+
+    try:
+        validate_startup_config(host, cfg)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
 
     if workers > 1:
         if args.config:

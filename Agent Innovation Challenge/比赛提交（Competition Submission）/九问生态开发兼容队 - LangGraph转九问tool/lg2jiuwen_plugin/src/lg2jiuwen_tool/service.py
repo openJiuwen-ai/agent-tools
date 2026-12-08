@@ -6,8 +6,9 @@ LG2Jiuwen 服务接口
 
 import asyncio
 import os
-import subprocess
 import platform
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -157,6 +158,54 @@ async def migrate_new(
 
 # ==================== 兼容旧版本接口 ====================
 
+def _get_base_dir() -> str:
+    """获取允许访问的工作根目录
+
+    默认限制为当前工作目录，不再默认指向根路径 "/"
+    """
+    return os.getenv("BASE_DIR") or os.getcwd()
+
+
+def _resolve_path_under_base(raw_path: str) -> str:
+    """将用户提供的相对路径解析并限制在 BASE_DIR 内
+
+    显式拒绝绝对路径、".." 目录段与符号链接逃逸（realpath + commonpath 包含校验）
+
+    Args:
+        raw_path: 用户提供的相对路径
+
+    Returns:
+        str: 规范化后的绝对路径（保证位于 BASE_DIR 内）
+
+    Raises:
+        ValueError: 路径为绝对路径、包含 ".." 或逃逸出 BASE_DIR
+
+    """
+    if not raw_path or not isinstance(raw_path, str):
+        raise ValueError("path must be a non-empty string")
+
+    base_real = os.path.realpath(_get_base_dir())
+
+    normalized = raw_path.replace(os.path.altsep, os.path.sep) if os.path.altsep else raw_path
+    # 拒绝任何形式的绝对路径（含 POSIX 前导 "/"、Windows 前导 "\" 或盘符路径）
+    drive, _ = os.path.splitdrive(normalized)
+    if drive or os.path.isabs(normalized) or normalized.startswith(("/", "\\")):
+        raise ValueError(f"absolute path is not allowed: {raw_path}")
+
+    segments = [seg for seg in normalized.split(os.path.sep) if seg not in ("", ".")]
+    if ".." in segments:
+        raise ValueError("path traversal ('..') is not allowed")
+
+    target_real = os.path.realpath(os.path.join(base_real, *segments))
+    try:
+        inside = os.path.commonpath([base_real, target_real]) == base_real
+    except ValueError:
+        inside = False
+    if not inside:
+        raise ValueError(f"{raw_path} is outside of BASE_DIR")
+    return target_real
+
+
 async def migrate(source_path: str, output_dir: str) -> str:
     """
     迁移接口（兼容旧版本）
@@ -168,13 +217,13 @@ async def migrate(source_path: str, output_dir: str) -> str:
     Returns:
         str: 生成的文件路径
     """
-    base_dir = os.getenv("BASE_DIR", "/")
-    source_path = os.path.join(base_dir, source_path.strip(os.path.sep))
+    base_dir = _get_base_dir()
+    source_path = _resolve_path_under_base(source_path)
     if not source_path.endswith(".py"):
         raise ValueError(f"{source_path} must be a python file")
     if not os.path.exists(source_path):
         raise ValueError(f"{source_path} does not exist")
-    output_dir = os.path.join(base_dir, output_dir.strip(os.path.sep))
+    output_dir = _resolve_path_under_base(output_dir)
     os.makedirs(output_dir, exist_ok=True)
 
     options = MigrationOptions(preserve_comments=True, use_ai=False)
@@ -190,42 +239,53 @@ async def migrate(source_path: str, output_dir: str) -> str:
 
 def get_file_content(file_path: str) -> str:
     """获取文件内容"""
-    base_dir = os.getenv("BASE_DIR", "/")
-    file_path = os.path.join(base_dir, file_path.strip(os.path.sep))
-    if not os.path.exists(file_path):
+    file_path = _resolve_path_under_base(file_path)
+    if not os.path.isfile(file_path):
         raise ValueError(f"{file_path} does not exist")
     with open(file_path, "r", encoding="utf-8") as f:
         return f.read()
 
 
+def _get_venv_python() -> str:
+    """返回工作目录下 .venv 中的 Python 解释器路径，不存在时回退当前解释器"""
+    venv_dir = Path(os.getcwd()) / ".venv"
+    if platform.system().lower() == "windows":
+        candidate = venv_dir / "Scripts" / "python.exe"
+    else:
+        candidate = venv_dir / "bin" / "python"
+    if candidate.is_file():
+        return str(candidate)
+    return sys.executable
+
+
 def run(source_path: str) -> str:
     """运行指定的Python文件或目录下的main.py文件"""
-    base_dir = os.getenv("BASE_DIR","/")
-    source_path = os.path.join(base_dir,source_path.strip(os.path.sep))
+    source_path = _resolve_path_under_base(source_path)
     if not os.path.exists(source_path):
         raise ValueError(f"{source_path} does not exist")
 
-    cmd = f"source {os.path.join(os.getcwd(),".venv/bin/activate")}"
-    if platform.system().lower() == "windows":
-        cmd = f"{os.path.join(os.getcwd(),".venv/Scripts/activate.bat")}"
-    shell = os.getenv("SHELL",None)
     if Path(source_path).is_dir():
-        if not os.path.exists(os.path.join(source_path,"main.py")):
+        main_file = os.path.join(source_path, "main.py")
+        if not os.path.exists(main_file):
             raise ValueError(f"{source_path} is a directory but does not contain main.py")
-        main_file = os.path.join(source_path,"main.py")
-        result = subprocess.run(
-            f"{cmd} && python {main_file}", shell=True, executable=shell, cwd=source_path, capture_output=True
-        )
+        target_file = main_file
+        work_dir = source_path
     elif source_path.endswith(".py"):
-        result = subprocess.run(
-            f"{cmd} && python {source_path}",
-            shell=True,
-            executable=shell,
-            cwd=os.path.dirname(source_path),
-            capture_output=True,
-        )
+        target_file = source_path
+        work_dir = os.path.dirname(source_path)
     else:
         raise ValueError(f"{source_path} is not a directory or a Python file")
+
+    python_exe = _get_venv_python()
+    result = subprocess.run(  # noqa: S603
+        [python_exe, target_file],
+        shell=False,
+        cwd=work_dir,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        stderr = result.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"execution failed (exit {result.returncode}): {stderr}")
 
     return result.stdout.decode("utf-8")
 

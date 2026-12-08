@@ -28,6 +28,17 @@ HTTP request bodies default to a 64 MiB limit, configurable through worker
 actual chunked bytes are checked before JSON parsing. Raw TCP retains its
 existing 64 MiB frame limit.
 
+## Router Security Defaults
+
+The Router binds to `127.0.0.1` by default; bind a non-loopback address only
+with explicit configuration and a trusted gateway in front. Authentication is
+enabled by default (`enable_auth: true`). The Router startup command refuses
+to start (fail closed) in two cases: binding a non-loopback host with
+authentication disabled, and enabling authentication without a configured API
+key. Configure `API_KEY` via environment, `.env` or YAML before exposing the
+Router. `/health` is the only unauthenticated endpoint; every other route,
+including `/metrics` and `/v1/models`, requires the API key.
+
 ## Rust Data Plane Limits
 
 The native extension must be rebuilt after updating Rust source. Python-only
