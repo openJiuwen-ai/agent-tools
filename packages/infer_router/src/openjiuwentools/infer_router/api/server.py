@@ -1672,7 +1672,7 @@ def _is_loopback_host(host: str) -> bool:
         return host.lower() == "localhost"
 
 
-def _validate_startup_config(host: str, cfg) -> None:
+def validate_startup_config(host: str, cfg) -> None:
     """启动安全基线断言（fail closed）：不满足时抛 ValueError，由 main 转成 SystemExit 退出。"""
     # 启动断言（fail closed）：绑定非回环地址时必须启用认证，否则拒绝启动
     if not _is_loopback_host(host) and not cfg.enable_auth:
@@ -1738,7 +1738,7 @@ def main():
     workers = args.workers or getattr(cfg, "uvicorn_workers", 1)
 
     try:
-        _validate_startup_config(host, cfg)
+        validate_startup_config(host, cfg)
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
 

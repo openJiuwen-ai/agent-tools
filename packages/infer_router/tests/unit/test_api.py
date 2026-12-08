@@ -224,7 +224,7 @@ def test_main_refuses_to_start_when_auth_enabled_without_api_key(monkeypatch):
     monkeypatch.setattr(server_module, "set_global_settings", lambda settings: None)
 
     with pytest.raises(ValueError, match="API key is empty"):
-        server_module._validate_startup_config(cfg.host, cfg)
+        server_module.validate_startup_config(cfg.host, cfg)
 
 
 def test_main_starts_when_auth_enabled_with_api_key(monkeypatch):
