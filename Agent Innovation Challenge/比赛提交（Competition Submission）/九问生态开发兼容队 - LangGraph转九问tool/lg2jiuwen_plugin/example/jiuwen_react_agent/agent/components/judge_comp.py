@@ -29,7 +29,27 @@ class JudgeComp(WorkflowComponent, ComponentExecutable):
         is_end = None
         reason = None
         # 组件逻辑（转换来源: rule）
-        content = f'用户问题：{runtime.get_global_state("input")}\n使用工具：{inputs.get('selected_tool', '')}\n工具结果：{inputs.get('result', '')}\n\n问题：根据工具结果，是否已经能够回答用户的问题？不能回答需要给出原因\n返回格式（严格遵守）：\n结果：True 或 False\n原因：<一句话说明> （可选，只有结果为False时才给出原因）\n\n示例1：\n结果：True\n\n示例2：\n结果：False\n原因：天气查询失败，缺失查询日期 \n\n示例3：\n结果：False\n原因：计算器无法处理该输入，请重新输入\n\n'
+        content = f"""用户问题：{runtime.get_global_state('input')}
+使用工具：{inputs.get('selected_tool', '')}
+工具结果：{inputs.get('result', '')}
+
+问题：根据工具结果，是否已经能够回答用户的问题？不能回答需要给出原因
+返回格式（严格遵守）：
+结果：True 或 False
+原因：<一句话说明> （可选，只有结果为False时才给出原因）
+
+示例1：
+结果：True
+
+示例2：
+结果：False
+原因：天气查询失败，缺失查询日期 
+
+示例3：
+结果：False
+原因：计算器无法处理该输入，请重新输入
+
+"""
         messages = [{'role': 'user', 'content': content}]
         reason = None
         response = (((await self._llm.ainvoke(model_name=self.model_name, messages=messages)).content).strip()).lower()

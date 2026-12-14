@@ -115,7 +115,7 @@ def weather(params: str) -> str:
         result = data['results'][0]
         location = result['location']['name']
         daily = result['daily'][0]
-        return f'{location} {daily['date']}: {daily['low']}~{daily['high']}°C, 白天{daily['text_day']}, 夜间{daily['text_night']}'
+        return f"{location} {daily['date']}: {daily['low']}~{daily['high']}°C, 白天{daily['text_day']}, 夜间{daily['text_night']}"
     except httpx.HTTPStatusError as e:
         return f'天气服务异常：HTTP {e.response.status_code}'
     except (KeyError, IndexError) as e:
