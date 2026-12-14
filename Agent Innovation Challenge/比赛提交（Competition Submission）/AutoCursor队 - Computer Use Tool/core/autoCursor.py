@@ -241,7 +241,7 @@ def run_agent(user_query: str, max_steps: int = 3):
             for tc in response.tool_calls:
                 try:
                     args = json.loads(tc.arguments) if tc.arguments else {}
-                except:
+                except Exception:
                     args = {}
                 args = parse_params(args)
                 tool_calls_to_execute.append((tc.name, args))
