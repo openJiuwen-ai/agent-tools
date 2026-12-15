@@ -289,7 +289,8 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
-    def name(self) -> str:
+    @staticmethod
+    def name() -> str:
         return "AM-HighestAttnKeys"
 
     @torch.no_grad()

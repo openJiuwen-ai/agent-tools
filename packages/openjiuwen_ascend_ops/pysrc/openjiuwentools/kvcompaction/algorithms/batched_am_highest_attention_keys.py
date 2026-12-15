@@ -117,7 +117,8 @@ class BatchedAMHighestAttentionKeys:
             )
         self.config = config
 
-    def name(self) -> str:
+    @staticmethod
+    def name() -> str:
         return "BatchedAM-HighestAttnKeys"
 
     # ------------------------------------------------------------------

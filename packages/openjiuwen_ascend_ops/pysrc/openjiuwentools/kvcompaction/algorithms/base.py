@@ -173,8 +173,9 @@ class BaseCompactionAlgorithm(ABC):
     ``target_size`` entries.
     """
 
+    @staticmethod
     @abstractmethod
-    def name(self) -> str:
+    def name() -> str:
         """Human-readable algorithm name used for logging."""
 
     @abstractmethod
