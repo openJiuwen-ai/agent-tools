@@ -107,7 +107,11 @@ def weather(params: str) -> str:
         day_index = {'今天': 0, '明天': 1, '后天': 2}.get(date, 0)
     except IndexError:
         return f'参数错误：params={params}, 缺失日期或城市'
-    url = f'https://api.seniverse.com/v3/weather/daily.json?key={SENIVERSE_API_KEY}&location={city}&language=zh-Hans&unit=c&start={day_index}&days=1'
+    url = (
+        f'https://api.seniverse.com/v3/weather/daily.json?'
+        f'key={SENIVERSE_API_KEY}&location={city}&language=zh-Hans'
+        f'&unit=c&start={day_index}&days=1'
+    )
     try:
         resp = httpx.get(url, timeout=10)
         resp.raise_for_status()
@@ -115,7 +119,10 @@ def weather(params: str) -> str:
         result = data['results'][0]
         location = result['location']['name']
         daily = result['daily'][0]
-        return f"{location} {daily['date']}: {daily['low']}~{daily['high']}°C, 白天{daily['text_day']}, 夜间{daily['text_night']}"
+        return (
+            f"{location} {daily['date']}: {daily['low']}~{daily['high']}°C, "
+            f"白天{daily['text_day']}, 夜间{daily['text_night']}"
+        )
     except httpx.HTTPStatusError as e:
         return f'天气服务异常：HTTP {e.response.status_code}'
     except (KeyError, IndexError) as e:
