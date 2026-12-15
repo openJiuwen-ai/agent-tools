@@ -1,9 +1,9 @@
 | 字段 | 值 |
 | --- | --- |
 | 标题 | 文档中心综述 |
-| 修改日期 | 2026-10-28 |
+| 修改日期 | 2026-12-15 |
 | 关联模块 | 全仓库 |
-| 关联文档 | README.md, 10-architecture/00-overview.md, 20-build/00-environment.md, 40-features/rq_uniform/00-overview.md |
+| 关联文档 | README.md, 10-architecture/00-overview.md, 20-build/00-environment.md, 40-features/rq_uniform/00-overview.md, 40-features/kvcompaction.md |
 
 # 文档中心
 
@@ -16,7 +16,7 @@
 | [10-architecture](10-architecture/00-overview.md) | 架构 | 包分层、构建与运行时、注册分发 |
 | [20-build](20-build/00-environment.md) | 构建与环境 | 依赖、流水线、编译选项 |
 | [30-specifications](30-specifications/00-operators.md) | 规格 | 接口契约总览 |
-| [40-features](40-features/00-kv-cache-quantization.md) | 特性 | 量化方案 + **[rq_uniform 算子设计归档](40-features/rq_uniform/00-overview.md)** |
+| [40-features](40-features/00-kv-cache-quantization.md) | 特性 | 量化方案 + **[rq_uniform 算子设计归档](40-features/rq_uniform/00-overview.md)** + **[KV 压缩模块](40-features/kvcompaction.md)** |
 | [50-debugging](50-debugging/00-sanitizer.md) | 调试 | msSanitizer |
 | [60-profiling](60-profiling/00-profiling.md) | 性能 | msprof / OPPROF |
 
@@ -25,6 +25,7 @@
 | 文件 | 内容 |
 | --- | --- |
 | [40-features/00-kv-cache-quantization.md](40-features/00-kv-cache-quantization.md) | 量化方案综述 |
+| [40-features/kvcompaction.md](40-features/kvcompaction.md) | KV cache 压缩模块使用说明与算法设计 |
 | [40-features/rq_uniform/00-overview.md](40-features/rq_uniform/00-overview.md) | **rq_uniform 族总览 + 11 算子索引** |
 | [40-features/rq_uniform/01…11-*.md](40-features/rq_uniform/00-overview.md) | 各算子说明书+设计（以最新实现为准） |
 | [40-features/12-rq-uniform-ops-migration-plan.md](40-features/12-rq-uniform-ops-migration-plan.md) | 迁移计划（历史） |
@@ -35,6 +36,7 @@
 
 - **上手**：环境 → 构建 → [量化综述](40-features/00-kv-cache-quantization.md) → [rq_uniform 总览](40-features/rq_uniform/00-overview.md)
 - **查实现**：`40-features/rq_uniform/<op>.md` → `csrc/rq_uniform_*/`
+- **KV 压缩**：[kvcompaction 使用说明](40-features/kvcompaction.md)
 - **查契约**：[规格总览](30-specifications/00-operators.md) + `csrc/registration/all_ops.cpp`
 - **跑测**：`packages/openjiuwen_ascend_ops/tests/ut/`
 

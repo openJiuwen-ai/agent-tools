@@ -31,3 +31,14 @@ pytest tests/ut -q
 算子清单（11）：`pack_k{8,4}v4`、`fia_paged_k{8,4}v4`、`fia_paged_k{8,4}v4_msd`、
 `pack_sfa`、`kv_quant_sparse_flash_attention_v2`、`pack_mla_latent`、
 `dequant_mla_latent`、`fia_mla_latent`（含 `_paged`）。
+
+## kvcompaction 模块 UT
+
+纯 PyTorch 的 KV cache 压缩模块测试位于 `tests/ut/kvcompaction/`，不依赖
+CANN 扩展或已安装的算子包：
+
+```bash
+cd packages/openjiuwen_ascend_ops
+pytest tests/ut/kvcompaction -q
+pytest tests/ut/kvcompaction -q -m "not npu"
+```
