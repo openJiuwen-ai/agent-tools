@@ -2,11 +2,16 @@
 judge 组件
 """
 
+import logging
+
 from openjiuwen.core.component.base import WorkflowComponent
 from openjiuwen.core.runtime.base import ComponentExecutable, Input, Output
 from openjiuwen.core.runtime.runtime import Runtime
 from openjiuwen.core.context_engine.base import Context
 from ..config import get_llm, LLM_MODEL_NAME
+
+
+logger = logging.getLogger(__name__)
 
 
 class JudgeComp(WorkflowComponent, ComponentExecutable):
@@ -62,7 +67,7 @@ class JudgeComp(WorkflowComponent, ComponentExecutable):
                 break
             if line.startswith('原因：') or line.startswith('原因:'):
                 reason = line.split('：')[-1].split(':')[-1].strip()
-                print(reason)
+                logger.info(reason)
         # 更新全局状态
         runtime.update_global_state({"is_end": is_end})
         return {'is_end': is_end, 'reason': reason}
