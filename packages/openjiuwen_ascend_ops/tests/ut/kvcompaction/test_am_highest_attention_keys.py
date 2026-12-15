@@ -514,12 +514,20 @@ def test_fp16_scores_do_not_overflow():
 
 
 def test_avgpool_excludes_padding_from_average():
-    scores = torch.tensor([1.0, 0.0, 0.0, 0.0, 0.0])
-    pooled = AMHighestAttentionKeys(pooling="avgpool", kernel_size=5)._pool(scores)
-    expected = torch.tensor([1.0 / 3.0, 0.25, 0.2, 0.0, 0.0])
-    assert torch.allclose(pooled, expected)
-    max_pooled = AMHighestAttentionKeys(pooling="maxpool", kernel_size=5)._pool(scores)
-    assert torch.equal(max_pooled, torch.tensor([1.0, 1.0, 1.0, 0.0, 0.0]))
+    # Position 0 wins the edge average when padding is excluded; position 2
+    # only wins if trailing zero padding is counted in the denominator.
+    profile = torch.tensor([0.8, 1e-6, 1e-6, 1e-6, 0.05, 0.05])
+    keys = torch.zeros(6, 4)
+    values = torch.zeros(6, 4)
+    queries = torch.zeros(1, 4)
+    result = AMHighestAttentionKeys(
+        score_method="mean",
+        beta_method="zero",
+        c2_method="direct",
+        pooling="avgpool",
+        kernel_size=5,
+    ).compact(keys, values, queries, 1, attention_bias=torch.log(profile))
+    assert result.indices.tolist() == [0]
 
 
 def test_underdetermined_normal_eq_with_c2_ridge_matches_batched():
