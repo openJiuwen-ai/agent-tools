@@ -18,6 +18,20 @@ from .chunking import iter_ranges
 # ---------------------------------------------------------------------------
 
 
+def _validate_bias_values(bias: torch.Tensor) -> None:
+    """Reject NaN, +Inf and rows where every key is masked with ``-inf``."""
+    if bool(torch.isnan(bias).any().item()):
+        raise ValueError("attention_bias contains NaN values")
+    if bool(torch.isposinf(bias).any().item()):
+        raise ValueError("attention_bias contains +Inf values")
+    if bias.ndim == 1:
+        all_masked = torch.isneginf(bias).all()
+    else:
+        all_masked = torch.isneginf(bias).all(dim=-1).any()
+    if bool(all_masked.item()):
+        raise ValueError("attention_bias contains an all -inf row that masks every key")
+
+
 def prepare_attention_bias(
     bias: Optional[torch.Tensor],
     num_queries: int,
@@ -54,6 +68,7 @@ def prepare_attention_bias(
 
     if bias.device != device or bias.dtype != torch.float32:
         bias = bias.to(device=device, dtype=torch.float32)
+    _validate_bias_values(bias)
     return bias
 
 
@@ -108,6 +123,48 @@ def bias_for_selected(
 # ---------------------------------------------------------------------------
 
 
+def _promote_fp16(tensor: torch.Tensor) -> torch.Tensor:
+    """Cast fp16 matmul operands to fp32 before multiplying to avoid overflow."""
+    return tensor.to(torch.float32) if tensor.dtype == torch.float16 else tensor
+
+
+@torch.no_grad()
+def scaled_scores(
+    queries: torch.Tensor,
+    keys: torch.Tensor,
+    inv_sqrt_head_dim: float,
+) -> torch.Tensor:
+    """Return ``(queries @ keys.T) * inv_sqrt_head_dim`` in ``float32``.
+
+    ``float16`` operands are promoted to ``float32`` before the matmul so the
+    dot products cannot overflow to ``inf``.  Other dtypes multiply in the
+    model dtype and are then upcast for scaling and softmax.
+    """
+    if queries.dtype == torch.float16 or keys.dtype == torch.float16:
+        scores = _promote_fp16(queries) @ _promote_fp16(keys).T
+    else:
+        scores = (queries @ keys.T).to(torch.float32)
+    return scores.mul_(inv_sqrt_head_dim)
+
+
+@torch.no_grad()
+def scaled_scores_batched(
+    queries: torch.Tensor,
+    keys: torch.Tensor,
+    inv_sqrt_head_dim: float,
+) -> torch.Tensor:
+    """Batched counterpart of :func:`scaled_scores` for ``(B, n, d)`` inputs."""
+    if queries.shape[0] != keys.shape[0] or queries.shape[2] != keys.shape[2]:
+        raise ValueError(
+            f"queries and keys must share batch and head_dim, got {tuple(queries.shape)} and {tuple(keys.shape)}"
+        )
+    if queries.dtype == torch.float16 or keys.dtype == torch.float16:
+        scores = torch.bmm(_promote_fp16(queries), _promote_fp16(keys).transpose(1, 2))
+    else:
+        scores = torch.bmm(queries, keys.transpose(1, 2)).to(torch.float32)
+    return scores.mul_(inv_sqrt_head_dim)
+
+
 @torch.no_grad()
 def score_block_into(
     out: torch.Tensor,
@@ -152,9 +209,13 @@ def score_block_into(
     if out.dtype != torch.float32:
         raise ValueError(f"score block must be float32, got {out.dtype}")
 
+    queries_for_scores = _promote_fp16(queries)
     for key_start, key_end in iter_ranges(seq_len, key_chunk_size):
-        # Matmul in the model dtype, then upcast for scaling and softmax.
-        out[:, key_start:key_end] = (queries @ keys[key_start:key_end].T).to(torch.float32).mul_(inv_sqrt_head_dim)
+        out[:, key_start:key_end] = scaled_scores(
+            queries_for_scores,
+            keys[key_start:key_end],
+            inv_sqrt_head_dim,
+        )
 
         part = bias_slice(bias, query_offset, query_offset + query_block, key_start, key_end)
         if part is not None:
@@ -346,9 +407,7 @@ def blockwise_compacted_attention(
     out = torch.empty((num_queries, head_dim), dtype=torch.float32, device=queries.device)
 
     for query_start, query_end in iter_ranges(num_queries, query_chunk_size):
-        scores = (
-            (queries[query_start:query_end] @ compacted_keys.T).to(torch.float32).mul_(inv_sqrt_d).add_(beta32[None, :])
-        )
+        scores = scaled_scores(queries[query_start:query_end], compacted_keys, inv_sqrt_d).add_(beta32[None, :])
         scores.sub_(scores.amax(dim=1, keepdim=True)).exp_()
         scores.div_(scores.sum(dim=1, keepdim=True))
         out[query_start:query_end] = scores @ compacted_values.to(torch.float32)
@@ -399,6 +458,7 @@ def prepare_attention_bias_batched(
 
     if bias.device != device or bias.dtype != torch.float32:
         bias = bias.to(device=device, dtype=torch.float32)
+    _validate_bias_values(bias)
     return bias
 
 
@@ -464,9 +524,12 @@ def score_block_into_batched(
     if out.dtype != torch.float32:
         raise ValueError(f"score block must be float32, got {out.dtype}")
 
+    queries_for_scores = _promote_fp16(queries)
     for key_start, key_end in iter_ranges(seq_len, key_chunk_size):
-        out[:, :, key_start:key_end] = (
-            torch.bmm(queries, keys[:, key_start:key_end, :].transpose(1, 2)).to(torch.float32).mul_(inv_sqrt_head_dim)
+        out[:, :, key_start:key_end] = scaled_scores_batched(
+            queries_for_scores,
+            keys[:, key_start:key_end, :],
+            inv_sqrt_head_dim,
         )
         part = bias_slice_batched(bias, query_offset, query_offset + query_block, key_start, key_end)
         if part is not None:
@@ -619,12 +682,11 @@ def blockwise_compacted_attention_batched(
     beta32 = beta.to(torch.float32)
     out = torch.empty((batch, num_queries, head_dim), dtype=torch.float32, device=queries.device)
     for query_start, query_end in iter_ranges(num_queries, query_chunk_size):
-        scores = (
-            torch.bmm(queries[:, query_start:query_end, :], compacted_keys.transpose(1, 2))
-            .to(torch.float32)
-            .mul_(inv_sqrt_d)
-            .add_(beta32[:, None, :])
-        )
+        scores = scaled_scores_batched(
+            queries[:, query_start:query_end, :],
+            compacted_keys,
+            inv_sqrt_d,
+        ).add_(beta32[:, None, :])
         scores.sub_(scores.amax(dim=2, keepdim=True)).exp_()
         scores.div_(scores.sum(dim=2, keepdim=True))
         out[:, query_start:query_end, :] = torch.bmm(scores, compacted_values.to(torch.float32))

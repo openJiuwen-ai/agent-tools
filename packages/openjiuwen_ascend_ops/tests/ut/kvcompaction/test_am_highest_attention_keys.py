@@ -7,11 +7,16 @@ import math
 import pytest
 import torch
 
-from openjiuwentools.kvcompaction import AMHighestAttentionKeys, AMHighestAttentionKeysConfig
+from openjiuwentools.kvcompaction import (
+    AMHighestAttentionKeys,
+    AMHighestAttentionKeysConfig,
+    BatchedAMHighestAttentionKeys,
+)
 from openjiuwentools.kvcompaction.algorithms.base import CompactionResult
 from openjiuwentools.kvcompaction.core.attention import (
     blockwise_compacted_attention,
     blockwise_softmax_attention,
+    scaled_scores,
 )
 from openjiuwentools.kvcompaction.core.solvers import solve_spd
 
@@ -464,3 +469,82 @@ def test_compact_on_npu():
     assert result.keys.dtype == torch.bfloat16
     assert result.beta.dtype == torch.bfloat16
     result.validate(512, 32)
+
+
+def test_attention_bias_rejects_masked_rows_and_nonfinite_values():
+    keys, values, queries = _make_data(seq_len=64, num_queries=16)
+    algo = AMHighestAttentionKeys()
+    bad_biases = [
+        torch.full((16, 64), float("-inf")),
+        torch.cat((torch.full((1, 64), float("-inf")), torch.zeros(15, 64)), dim=0),
+        torch.full((1, 64), float("-inf")),
+        torch.full((16, 1), float("-inf")),
+        torch.full((1, 1), float("-inf")),
+        torch.full((16, 64), float("nan")),
+        torch.full((16, 64), float("inf")),
+    ]
+    for bias in bad_biases:
+        with pytest.raises(ValueError, match="attention_bias"):
+            algo.compact(keys, values, queries, 8, attention_bias=bias)
+
+    # Non-masked -inf entries are valid and must keep the remaining keys usable.
+    valid_bias = torch.zeros(16, 64)
+    valid_bias[:, -4:] = float("-inf")
+    result = algo.compact(keys, values, queries, 8, attention_bias=valid_bias)
+    assert torch.isfinite(result.beta).all()
+    assert torch.isfinite(result.values).all()
+
+
+def test_fp16_scores_do_not_overflow():
+    head_dim = 32
+    queries = torch.full((16, head_dim), 230.0, dtype=torch.float16)
+    keys = torch.full((64, head_dim), 230.0, dtype=torch.float16)
+    scores = scaled_scores(queries, keys, head_dim**-0.5)
+    expected = 230.0 * 230.0 * head_dim * (head_dim**-0.5)
+    assert torch.isfinite(scores).all()
+    assert torch.allclose(scores, torch.full_like(scores, expected), rtol=1e-5)
+
+    generator = torch.Generator().manual_seed(0)
+    keys = (torch.randn(64, head_dim, generator=generator) * 230.0).to(torch.float16)
+    values = torch.randn(64, head_dim, generator=generator).to(torch.float16)
+    queries = (torch.randn(16, head_dim, generator=generator) * 230.0).to(torch.float16)
+    result = AMHighestAttentionKeys(query_chunk_size=7, key_chunk_size=13).compact(keys, values, queries, 8)
+    assert torch.isfinite(result.beta).all()
+    assert torch.isfinite(result.values).all()
+
+
+def test_avgpool_excludes_padding_from_average():
+    scores = torch.tensor([1.0, 0.0, 0.0, 0.0, 0.0])
+    pooled = AMHighestAttentionKeys(pooling="avgpool", kernel_size=5)._pool(scores)
+    expected = torch.tensor([1.0 / 3.0, 0.25, 0.2, 0.0, 0.0])
+    assert torch.allclose(pooled, expected)
+    max_pooled = AMHighestAttentionKeys(pooling="maxpool", kernel_size=5)._pool(scores)
+    assert torch.equal(max_pooled, torch.tensor([1.0, 1.0, 1.0, 0.0, 0.0]))
+
+
+def test_underdetermined_normal_eq_with_c2_ridge_matches_batched():
+    keys, values, queries = _make_data(seq_len=64, num_queries=8, head_dim=16)
+    kwargs = {
+        "solver_strategy": "normal_eq",
+        "beta_method": "zero",
+        "c2_ridge_lambda": 1e-3,
+    }
+    single = AMHighestAttentionKeys(**kwargs).compact(keys, values, queries, 32)
+    batched = BatchedAMHighestAttentionKeys(**kwargs).compact(
+        keys.unsqueeze(0), values.unsqueeze(0), queries.unsqueeze(0), 32
+    )
+    assert single.stats["solver_strategy_used"] == "normal_eq"
+    assert torch.isfinite(single.values).all()
+    assert torch.equal(single.indices, batched.indices[0])
+    assert torch.allclose(single.values, batched.values[0], atol=1e-4, rtol=1e-4)
+
+
+def test_materialized_guard_checks_estimated_workspace():
+    keys, values, queries = _make_data(seq_len=64, num_queries=128, head_dim=128)
+    config = AMHighestAttentionKeys(
+        solver_strategy="materialized",
+        materialize_threshold_bytes=32768,
+        max_materialized_bytes=40000,
+    )
+    with pytest.raises(MemoryError, match="peak workspace"):
+        config.compact(keys, values, queries, 64)

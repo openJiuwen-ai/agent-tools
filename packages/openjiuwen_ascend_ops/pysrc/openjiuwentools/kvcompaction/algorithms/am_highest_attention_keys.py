@@ -47,6 +47,7 @@ from ..core.attention import (
     KeyScoreAccumulator,
     bias_for_selected,
     prepare_attention_bias,
+    scaled_scores,
     score_block_into,
     weighted_values,
 )
@@ -131,12 +132,19 @@ class AMHighestAttentionKeysConfig:
         Largest ``n * t * 4`` byte size for which ``auto`` materialises the
         design matrices.  Default 32 MiB.
     max_materialized_bytes:
-        Hard safety limit for materialised design matrices, including the
-        under-determined ``auto`` case.
+        Hard safety limit for the estimated peak workspace of the
+        materialised path (score block, cached values, design matrix and
+        dense-solver temporaries).  Applies to explicit ``"materialized"``
+        and to the under-determined ``auto`` fallback.
     score_block_bytes:
-        Budget for the ``(query_chunk, seq_len)`` score block.  Default 64 MiB.
-        The batched class applies this budget to the whole ``(B, b, T)``
-        block; the single-head class applies it to its ``(b, T)`` block.
+        Soft budget for the ``(query_chunk, seq_len)`` score block.  Default
+        64 MiB.  The batched class applies this budget to the whole
+        ``(B, b, T)`` block; the single-head class applies it to its
+        ``(b, T)`` block.  Chunk planning enforces a minimum of 4 queries
+        for the single-head class and 64 queries per head for the batched
+        class, and a maximum of 1024 queries per block, so the actual
+        allocation can exceed the budget for long sequences.  The allocated
+        bytes are reported in ``stats["actual_score_block_bytes"]``.
     solve_block_bytes:
         Batched class only: budget for one ``(B, b, t)`` design block used by
         the beta/C2 Gram accumulation.  Default 512 MiB.  Ignored by the
@@ -351,11 +359,28 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
 
         need_row_stats = cfg.beta_method == "nnls"
         need_values_target = cfg.c2_method == "lsq"
-        materialize = self._should_materialize(num_queries, target) if (need_row_stats or need_values_target) else None
+        values_for_y = values
+        if need_values_target and values.dtype != torch.float32 and values.numel() * 4 <= cfg.value_cast_bytes:
+            values_for_y = values.to(torch.float32)
+        cached_values_bytes = values_for_y.numel() * 4 if values_for_y is not values else 0
+        materialize = (
+            self._should_materialize(
+                num_queries=num_queries,
+                target=target,
+                seq_len=seq_len,
+                head_dim=head_dim,
+                query_chunk=query_chunk,
+                need_row_stats=need_row_stats,
+                need_values_target=need_values_target,
+                cached_values_bytes=cached_values_bytes,
+            )
+            if (need_row_stats or need_values_target)
+            else None
+        )
 
         scores, row_max, row_z, values_target = self._compute_key_scores(
             keys=keys,
-            values=values,
+            values_for_y=values_for_y,
             queries=queries,
             bias=bias,
             query_chunk=query_chunk,
@@ -410,6 +435,7 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
             materialized=materialized,
             need_row_stats=need_row_stats,
             need_values_target=need_values_target,
+            cached_values_bytes=cached_values_bytes,
         )
 
         result = CompactionResult(
@@ -499,6 +525,7 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
                 kernel_size=cfg.kernel_size,
                 padding=cfg.kernel_size // 2,
                 stride=1,
+                count_include_pad=False,
             )
         else:
             pooled = functional.max_pool1d(
@@ -516,7 +543,7 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
         self,
         *,
         keys: torch.Tensor,
-        values: torch.Tensor,
+        values_for_y: torch.Tensor,
         queries: torch.Tensor,
         bias: Optional[torch.Tensor],
         query_chunk: int,
@@ -568,7 +595,7 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
 
             if values_target is not None:
                 values_target[query_start:query_end] = weighted_values(
-                    block, values, max_cast_bytes=cfg.value_cast_bytes
+                    block, values_for_y, max_cast_bytes=cfg.value_cast_bytes
                 )
             if row_max is not None and row_z is not None:
                 row_max[query_start:query_end] = row_max_block
@@ -632,9 +659,8 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
 
         if materialize:
             design = torch.empty((num_queries, target), dtype=torch.float32, device=device)
-            keys_t = keys_selected.T
             for query_start, query_end in iter_ranges(num_queries, query_chunk):
-                block = (queries[query_start:query_end] @ keys_t).to(torch.float32).mul_(inv_sqrt_d)
+                block = scaled_scores(queries[query_start:query_end], keys_selected, inv_sqrt_d)
                 block_bias = bias_for_selected(bias, query_start, query_end, indices)
                 if block_bias is not None:
                     block.add_(block_bias)
@@ -661,9 +687,8 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
         else:
             gram = torch.zeros((target, target), dtype=torch.float32, device=device)
             rhs = torch.zeros(target, dtype=torch.float32, device=device)
-            keys_t = keys_selected.T
             for query_start, query_end in iter_ranges(num_queries, query_chunk):
-                block = (queries[query_start:query_end] @ keys_t).to(torch.float32).mul_(inv_sqrt_d)
+                block = scaled_scores(queries[query_start:query_end], keys_selected, inv_sqrt_d)
                 block_bias = bias_for_selected(bias, query_start, query_end, indices)
                 if block_bias is not None:
                     block.add_(block_bias)
@@ -699,16 +724,15 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
     @staticmethod
     def _c2_design_block(
         queries: torch.Tensor,
-        keys_t: torch.Tensor,
+        keys_selected: torch.Tensor,
         inv_sqrt_d: float,
         beta_for_scores: torch.Tensor,
         query_start: int,
         query_end: int,
     ) -> torch.Tensor:
         """Return ``softmax(Q_block C1^T / sqrt(d) + beta)``."""
-        scores = (
-            (queries[query_start:query_end] @ keys_t).to(torch.float32).mul_(inv_sqrt_d).add_(beta_for_scores[None, :])
-        )
+        scores = scaled_scores(queries[query_start:query_end], keys_selected, inv_sqrt_d)
+        scores.add_(beta_for_scores[None, :])
         return torch.softmax(scores, dim=1)
 
     def _materialized_ridge(self, design: torch.Tensor, num_queries: int) -> float:
@@ -763,11 +787,10 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
 
         if materialize:
             design = torch.empty((num_queries, target), dtype=torch.float32, device=device)
-            keys_t = keys_selected.T
             for query_start, query_end in iter_ranges(num_queries, query_chunk):
                 design[query_start:query_end] = self._c2_design_block(
                     queries,
-                    keys_t,
+                    keys_selected,
                     inv_sqrt_d,
                     beta_for_scores,
                     query_start,
@@ -796,11 +819,10 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
         # --- normal-equation path --------------------------------------
         gram = torch.zeros((target, target), dtype=torch.float32, device=device)
         rhs = torch.zeros((target, head_dim), dtype=torch.float32, device=device)
-        keys_t = keys_selected.T
         for query_start, query_end in iter_ranges(num_queries, query_chunk):
             block = self._c2_design_block(
                 queries,
-                keys_t,
+                keys_selected,
                 inv_sqrt_d,
                 beta_for_scores,
                 query_start,
@@ -837,19 +859,8 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
         # be noisy.
         refine_iters = cfg.c2_refine_iters if (ridge == 0.0 and cfg.linear_solver != "cg") else 0
         for _ in range(refine_iters):
-            residual_correction = torch.zeros((target, head_dim), dtype=torch.float32, device=device)
-            for query_start, query_end in iter_ranges(num_queries, query_chunk):
-                block = self._c2_design_block(
-                    queries,
-                    keys_t,
-                    inv_sqrt_d,
-                    beta_for_scores,
-                    query_start,
-                    query_end,
-                )
-                residual = values_target[query_start:query_end] - block @ solution
-                residual_correction.addmm_(block.T, residual, beta=1.0, alpha=1.0)
-                del block, residual
+            # sum_b X_b^T (Y_b - X_b C) == rhs - gram @ C.
+            residual_correction = rhs - gram @ solution
             refine_info = solve_linear_system(
                 gram,
                 residual_correction,
@@ -867,50 +878,107 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
     # ------------------------------------------------------------------
     # Strategy / memory helpers
     # ------------------------------------------------------------------
-    def _should_materialize(self, num_queries: int, target: int) -> bool:
+    def _validate_cg_strategy(self, num_queries: int, target: int) -> None:
+        cfg = self.config
+        if cfg.solver_strategy == "materialized":
+            raise ValueError(
+                "linear_solver='cg' requires solver_strategy='normal_eq' or "
+                "'auto' (the CG path operates on the Gram matrix)."
+            )
+        if num_queries < target:
+            raise ValueError(
+                "linear_solver='cg' requires num_queries >= target_size "
+                f"(got {num_queries} < {target}); "
+                "use linear_solver='direct' for the under-determined case."
+            )
+
+    def _check_underdetermined_normal_eq(self, num_queries: int, target: int) -> None:
+        cfg = self.config
+        if num_queries >= target:
+            return
+        if cfg.beta_method == "nnls":
+            reason = "beta_method='nnls' solves an unregularised beta Gram system"
+        elif cfg.c2_method == "lsq" and not cfg.c2_ridge_lambda:
+            reason = "c2_method='lsq' without ridge solves an unregularised C2 Gram system"
+        else:
+            return
+        raise ValueError(
+            "solver_strategy='normal_eq' requires num_queries >= target_size "
+            f"when {reason} (got {num_queries} < {target}); "
+            "use 'auto', 'materialized', or enable c2 ridge for C2."
+        )
+
+    def _auto_materialize(
+        self,
+        *,
+        num_queries: int,
+        target: int,
+        required_design: int,
+        estimated_workspace: int,
+    ) -> bool:
+        cfg = self.config
+        if num_queries < target:
+            if estimated_workspace > cfg.max_materialized_bytes:
+                raise MemoryError(
+                    "The under-determined case (num_queries < target_size) needs a "
+                    "materialised design matrix with estimated peak workspace "
+                    f"{estimated_workspace} bytes ({estimated_workspace / _GIB:.2f} GiB), above "
+                    f"max_materialized_bytes={cfg.max_materialized_bytes} bytes. "
+                    "Reduce target_size or increase the query budget."
+                )
+            return True
+        if required_design > cfg.materialize_threshold_bytes:
+            return False
+        return estimated_workspace <= cfg.max_materialized_bytes
+
+    def _should_materialize(
+        self,
+        *,
+        num_queries: int,
+        target: int,
+        seq_len: int,
+        head_dim: int,
+        query_chunk: int,
+        need_row_stats: bool,
+        need_values_target: bool,
+        cached_values_bytes: int,
+    ) -> bool:
         cfg = self.config
         if cfg.linear_solver == "cg":
-            if cfg.solver_strategy == "materialized":
-                raise ValueError(
-                    "linear_solver='cg' requires solver_strategy='normal_eq' or "
-                    "'auto' (the CG path operates on the Gram matrix)."
-                )
-            if num_queries < target:
-                raise ValueError(
-                    "linear_solver='cg' requires num_queries >= target_size "
-                    f"(got {num_queries} < {target}); "
-                    "use linear_solver='direct' for the under-determined case."
-                )
+            self._validate_cg_strategy(num_queries, target)
             return False
 
-        required = int(num_queries) * int(target) * 4
+        required_design = int(num_queries) * int(target) * 4
+        estimated_workspace = self._estimate_workspace_bytes(
+            num_queries=num_queries,
+            seq_len=seq_len,
+            head_dim=head_dim,
+            target=target,
+            query_chunk=query_chunk,
+            materialized=True,
+            need_row_stats=need_row_stats,
+            need_values_target=need_values_target,
+            cached_values_bytes=cached_values_bytes,
+        )
         if cfg.solver_strategy == "materialized":
-            if required > cfg.max_materialized_bytes:
+            if estimated_workspace > cfg.max_materialized_bytes:
                 raise MemoryError(
-                    f"solver_strategy='materialized' requires {required / _GIB:.2f} GiB "
-                    f"for the ({num_queries}, {target}) design matrix, above "
-                    f"max_materialized_bytes={cfg.max_materialized_bytes / _GIB:.2f} GiB. "
+                    "solver_strategy='materialized' estimates a peak workspace of "
+                    f"{estimated_workspace} bytes ({estimated_workspace / _GIB:.2f} GiB) for this call, above "
+                    f"max_materialized_bytes={cfg.max_materialized_bytes} bytes "
+                    f"({cfg.max_materialized_bytes / _GIB:.2f} GiB). "
                     "Use solver_strategy='auto' or 'normal_eq'."
                 )
             return True
         if cfg.solver_strategy == "normal_eq":
-            if num_queries < target:
-                raise ValueError(
-                    "solver_strategy='normal_eq' requires num_queries >= target_size "
-                    f"(got {num_queries} < {target}); use 'auto' or 'materialized'."
-                )
+            self._check_underdetermined_normal_eq(num_queries, target)
             return False
-        # auto
-        if num_queries < target:
-            if required > cfg.max_materialized_bytes:
-                raise MemoryError(
-                    "The under-determined case (num_queries < target_size) needs a "
-                    f"materialised ({num_queries}, {target}) design matrix "
-                    f"({required / _GIB:.2f} GiB), above max_materialized_bytes. "
-                    "Reduce target_size or increase the query budget."
-                )
-            return True
-        return required <= cfg.materialize_threshold_bytes
+        return self._auto_materialize(
+            num_queries=num_queries,
+            target=target,
+            required_design=required_design,
+            estimated_workspace=estimated_workspace,
+        )
 
     def _estimate_workspace_bytes(
         self,
@@ -923,10 +991,12 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
         materialized: bool,
         need_row_stats: bool,
         need_values_target: bool,
+        cached_values_bytes: int = 0,
     ) -> int:
         cfg = self.config
         total = query_chunk * seq_len * 4
         total += seq_len * 4 * (2 if cfg.compensated_scores and cfg.score_method != "max" else 1)
+        total += cached_values_bytes
         if need_row_stats:
             total += num_queries * 8
         if need_values_target:

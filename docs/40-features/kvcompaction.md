@@ -3,7 +3,7 @@
 | 标题 | kvcompaction KV cache 压缩模块 |
 | 修改日期 | 2026-12-15 |
 | 关联模块 | packages/openjiuwen_ascend_ops/pysrc/openjiuwentools/kvcompaction/ |
-| 关联文档 | ../../00-index.md, ../../README.md, ../../packages/openjiuwen_ascend_ops/pytest.ini |
+| 关联文档 | ../00-index.md, ../../README.md, ../../packages/openjiuwen_ascend_ops/pytest.ini |
 
 # kvcompaction KV cache 压缩模块
 
@@ -40,8 +40,10 @@ from openjiuwentools.kvcompaction import (
 )
 ```
 
-安装 `openjiuwen_ascend_ops` wheel 后即可直接使用该子包，不需要额外配置
-`torch_npu`。
+子包代码仅导入 PyTorch，运行时不需要导入 CANN 扩展或配置 `torch_npu`。
+如果只需使用该子包，可将 `packages/openjiuwen_ascend_ops/pysrc` 直接加入
+`PYTHONPATH`；完整安装 `openjiuwen_ascend_ops` wheel 时，`setup.py` 仍按
+Ascend 算子包声明 `torch-npu` 安装依赖。
 
 ## 快速使用
 
@@ -81,7 +83,8 @@ C1, beta, C2, indices = algo.compute_compacted_cache(keys, values, queries, 3000
 
 `keys`、`values`、`queries` 必须为相同 dtype、相同 device 的浮点张量，且
 `head_dim > 0`、`queries` 非空；`target_size` 为非负整数，超过 `seq_len` 时
-截断到 `seq_len` 并在 `stats["target_size_clamped"]` 中标记。
+截断到 `seq_len` 并在 `stats["target_size_clamped"]` 中标记。支持 fp32、
+bf16 与 fp16；fp16 的分数矩阵乘会先提升到 fp32 计算，避免点积溢出。
 
 ### 批量多 head 压缩
 
@@ -104,15 +107,18 @@ result.indices   # (B, t)
 
 batch 内所有 head 必须共享 `T`、`n`、`t`、`d`。批量路径使用逐 head Gram
 矩阵，不支持 `solver_strategy="materialized"`。当 beta 或 C2 需要未正则化
-的 Gram 求解时，要求 `n >= t`；欠定目标请使用单 head 接口。不同 head 的
-目标长度应在调度层按 `t` 分组或补齐后再调用批量接口。
+的 Gram 求解时，要求 `n >= t`；`beta_method="zero"` 且 C2 带 ridge 时可在
+`n < t` 下求解。不同 head 的目标长度应在调度层按 `t` 分组或补齐后再调用
+批量接口。
 
 ## 算法流程
 
 给定 `K, V ∈ R^{T×d}`、训练 query `Q ∈ R^{n×d}` 和目标长度 `t`：
 
 1. 分块计算 `S = Q K^T / sqrt(d)`，对每行做 softmax，再沿 query 维归约为
-   每个 key 的分数（`rms`、`mean` 或 `max`）；可选对分数做一维池化。
+   每个 key 的分数（`rms`、`mean` 或 `max`）；可选对分数做一维池化
+   （`avgpool` 使用 `count_include_pad=False`，边缘窗口只平均有效元素；
+   `maxpool` 同样只在有效窗口内取最大值）。
 2. 取分数最高的 `t` 个 key 组成 `C1`。
 3. 求解 box 约束最小二乘：
 
@@ -164,10 +170,10 @@ algo = AMHighestAttentionKeys(
 | Ridge | `c2_ridge_lambda` | `0.0` | C2 ridge 强度 |
 | 策略 | `solver_strategy` | `"auto"` | 物化设计矩阵或累积 Gram 矩阵 |
 | 后端 | `linear_solver` | `"auto"` | 稠密 `torch.linalg` 或 on-device CG |
-| 显存 | `score_block_bytes` | 64 MiB | score block 预算；批量类为整批 `(B, b, T)` 预算 |
+| 显存 | `score_block_bytes` | 64 MiB | score block 软预算，单 head 为 `(b, T)`、批量类为整批 `(B, b, T)`；受分块下限约束，实际分配见 `stats["actual_score_block_bytes"]` |
 | 显存 | `solve_block_bytes` | 512 MiB | 批量类 `(B, b, t)` design block 预算 |
 | 显存 | `materialize_threshold_bytes` | 32 MiB | `auto` 物化阈值（`n * t * 4`） |
-| 显存 | `max_materialized_bytes` | 8 GiB | 物化设计矩阵硬上限 |
+| 显存 | `max_materialized_bytes` | 8 GiB | 物化路径估计峰值工作空间硬上限 |
 | 显存 | `value_cast_bytes` | 32 MiB | value 累加 fp32 临时量预算 |
 | CG | `cg_max_iters` / `cg_rtol` / `cg_atol` | 200 / `1e-6` / `0.0` | CG 迭代上限与残差阈值 |
 | CG | `cg_damping` / `cg_check_every` | `0.0` / 10 | 对角阻尼与残差检查间隔 |
@@ -175,16 +181,24 @@ algo = AMHighestAttentionKeys(
 
 `query_chunk_size`、`key_chunk_size` 可显式覆盖分块规划；
 `compensated_scores` 控制 RMS/mean 分数的 Kahan 补偿求和；
-`c2_refine_iters` 控制正规方程 C2 的迭代修正次数；`check_finite` 在计算前
-检查 NaN/Inf。
+`c2_refine_iters` 控制正规方程 C2 的迭代修正次数（残差直接由
+`rhs - gram @ solution` 计算）；`check_finite` 在计算前检查
+`keys`/`values`/`queries` 的 NaN/Inf。
+
+`score_block_bytes` 是软上限：单 head 每块至少处理 4 个 query，批量类每个
+head 至少处理 64 个 query，两者每块最多 1024 个 query。因此长序列下实际
+score block 可能超过设定预算，分配字节数记录在 stats 中。
 
 ## 求解器行为
 
 - **`materialized`**：构造 `(n, t)` 设计矩阵并做稠密最小二乘。`auto` 在
   `n * t * 4 <= materialize_threshold_bytes` 时选择该路径；`n < t` 时也会
-  回退到该路径（受 `max_materialized_bytes` 限制）。
+  回退到该路径。`max_materialized_bytes` 校验的是包含 score block、缓存的
+  fp32 values、设计矩阵和稠密求解临时量在内的估计峰值工作空间，超过时抛出
+  `MemoryError`；`auto` 且 `n >= t` 时会回退到 `normal_eq`。
 - **`normal_eq`**：分块累积 `X^T X` 与 `X^T Y` 并求解正规方程；C2 通过迭代
-  修正恢复稠密最小二乘精度。该路径要求 `n >= t`。
+  修正恢复稠密最小二乘精度。beta 或未加 ridge 的 C2 要求 `n >= t`；
+  `beta_method="zero"` 且 C2 带 ridge 时允许 `n < t`。
 - **`direct` 线性求解**：基于 `torch.linalg`，对奇异系统提供带渐增 jitter
   的回退；当前 torch_npu 上部分稠密 kernel 会回退到 CPU。
 - **`cg` 线性求解**：Jacobi 预条件共轭梯度，只使用 matvec、dot 和逐元素
@@ -222,7 +236,9 @@ info.relative_residual       # (B,) float
 - 批量：`(B, T)`、`(B, 1, T)`、`(B, n, T)`、`(B, n, 1)`、`(B, 1, 1)`。
 
 bias 只作用于源分数、选中 key 分数和 beta 目标，不加入压缩后的
-`Q C1^T` 分数。
+`Q C1^T` 分数。bias 中可以包含 `-inf` 用于屏蔽 key，但若某一 query 行对
+所有 key 都是 `-inf`（整行完全屏蔽），会在准备阶段抛出 `ValueError`；
+bias 中的 NaN 和 `+Inf` 同样会报错。
 
 ## 显存与 Ascend 说明
 

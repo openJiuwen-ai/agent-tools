@@ -110,6 +110,7 @@ class DenseAMOracle:
                 kernel_size=self.kernel_size,
                 padding=self.kernel_size // 2,
                 stride=1,
+                count_include_pad=False,
             )
         else:
             pooled = functional.max_pool1d(

@@ -36,6 +36,7 @@ from ..core.attention import (
     BatchedKeyScoreAccumulator,
     bias_for_selected_batched,
     prepare_attention_bias_batched,
+    scaled_scores_batched,
     score_block_into_batched,
     weighted_values_batched,
 )
@@ -380,6 +381,7 @@ class BatchedAMHighestAttentionKeys:
                 kernel_size=cfg.kernel_size,
                 padding=cfg.kernel_size // 2,
                 stride=1,
+                count_include_pad=False,
             )
         else:
             pooled = functional.max_pool1d(
@@ -426,10 +428,9 @@ class BatchedAMHighestAttentionKeys:
             raise RuntimeError("row_max and row_z are required for beta_method='nnls'")
         gram = torch.zeros((batch, target, target), dtype=torch.float32, device=device)
         rhs = torch.zeros((batch, target), dtype=torch.float32, device=device)
-        keys_t = keys_selected.transpose(1, 2)
 
         for query_start, query_end in iter_ranges(num_queries, query_chunk):
-            block = torch.bmm(queries[:, query_start:query_end, :], keys_t).to(torch.float32).mul_(inv_sqrt_d)
+            block = scaled_scores_batched(queries[:, query_start:query_end, :], keys_selected, inv_sqrt_d)
             block_bias = bias_for_selected_batched(bias, query_start, query_end, indices)
             if block_bias is not None:
                 block.add_(block_bias)
@@ -500,15 +501,10 @@ class BatchedAMHighestAttentionKeys:
             raise RuntimeError("values_target is required for c2_method='lsq'")
         gram = torch.zeros((batch, target, target), dtype=torch.float32, device=device)
         rhs = torch.zeros((batch, target, head_dim), dtype=torch.float32, device=device)
-        keys_t = keys_selected.transpose(1, 2)
 
         for query_start, query_end in iter_ranges(num_queries, query_chunk):
-            scores = (
-                torch.bmm(queries[:, query_start:query_end, :], keys_t)
-                .to(torch.float32)
-                .mul_(inv_sqrt_d)
-                .add_(beta_for_scores.unsqueeze(1))
-            )
+            scores = scaled_scores_batched(queries[:, query_start:query_end, :], keys_selected, inv_sqrt_d)
+            scores.add_(beta_for_scores.unsqueeze(1))
             design = torch.softmax(scores, dim=2)
             _accumulate_gram(gram, design)
             rhs += torch.bmm(design.transpose(1, 2), values_target[:, query_start:query_end, :])
@@ -544,18 +540,8 @@ class BatchedAMHighestAttentionKeys:
 
         if cfg.c2_refine_iters > 0 and cfg.c2_ridge_lambda == 0 and cfg.linear_solver != "cg":
             for _ in range(cfg.c2_refine_iters):
-                correction = torch.zeros_like(solution)
-                for query_start, query_end in iter_ranges(num_queries, query_chunk):
-                    scores = (
-                        torch.bmm(queries[:, query_start:query_end, :], keys_t)
-                        .to(torch.float32)
-                        .mul_(inv_sqrt_d)
-                        .add_(beta_for_scores.unsqueeze(1))
-                    )
-                    design = torch.softmax(scores, dim=2)
-                    residual = values_target[:, query_start:query_end, :] - torch.bmm(design, solution)
-                    correction.baddbmm_(design.transpose(1, 2), residual)
-                    del scores, design, residual
+                # sum_b X_b^T (Y_b - X_b C) == rhs - gram @ C.
+                correction = rhs - torch.bmm(gram, solution)
                 refine_info = solve_linear_system_batched(
                     gram,
                     correction,

@@ -17,6 +17,7 @@ from openjiuwentools.kvcompaction.algorithms.batched_am_highest_attention_keys i
 from openjiuwentools.kvcompaction.core.attention import (
     blockwise_compacted_attention_batched,
     blockwise_softmax_attention_batched,
+    scaled_scores_batched,
 )
 
 
@@ -309,3 +310,45 @@ def test_batched_on_npu():
     assert result.beta.shape == (batch, target)
     assert result.keys.dtype == torch.bfloat16
     result.validate(seq_len, head_dim)
+
+
+def test_batched_attention_bias_rejects_masked_rows_and_nonfinite_values():
+    keys, values, queries = _data(seq_len=64, num_queries=16)
+    batch = keys.shape[0]
+    algo = BatchedAMHighestAttentionKeys()
+    bad_biases = [
+        torch.full((batch, 64), float("-inf")),
+        torch.stack([torch.full((16, 64), float("-inf")), torch.zeros(16, 64)]),
+        torch.full((batch, 16, 1), float("-inf")),
+        torch.full((batch, 1, 1), float("-inf")),
+        torch.full((batch, 16, 64), float("nan")),
+        torch.full((batch, 16, 64), float("inf")),
+    ]
+    for bias in bad_biases:
+        with pytest.raises(ValueError, match="attention_bias"):
+            algo.compact(keys, values, queries, 8, attention_bias=bias)
+
+
+def test_batched_fp16_scores_do_not_overflow():
+    batch, head_dim = 2, 32
+    queries = torch.full((batch, 16, head_dim), 230.0, dtype=torch.float16)
+    keys = torch.full((batch, 64, head_dim), 230.0, dtype=torch.float16)
+    scores = scaled_scores_batched(queries, keys, head_dim**-0.5)
+    expected = 230.0 * 230.0 * head_dim * (head_dim**-0.5)
+    assert torch.isfinite(scores).all()
+    assert torch.allclose(scores, torch.full_like(scores, expected), rtol=1e-5)
+
+    generator = torch.Generator().manual_seed(0)
+    keys = (torch.randn(batch, 64, head_dim, generator=generator) * 230.0).to(torch.float16)
+    values = torch.randn(batch, 64, head_dim, generator=generator).to(torch.float16)
+    queries = (torch.randn(batch, 16, head_dim, generator=generator) * 230.0).to(torch.float16)
+    result = BatchedAMHighestAttentionKeys().compact(keys, values, queries, 8)
+    assert torch.isfinite(result.beta).all()
+    assert torch.isfinite(result.values).all()
+
+
+def test_batched_avgpool_excludes_padding_from_average():
+    scores = torch.tensor([[1.0, 0.0, 0.0, 0.0, 0.0]])
+    pooled = BatchedAMHighestAttentionKeys(pooling="avgpool", kernel_size=5)._pool(scores)
+    expected = torch.tensor([[1.0 / 3.0, 0.25, 0.2, 0.0, 0.0]])
+    assert torch.allclose(pooled, expected)
