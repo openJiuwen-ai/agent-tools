@@ -128,7 +128,6 @@ def _promote_fp16(tensor: torch.Tensor) -> torch.Tensor:
     return tensor.to(torch.float32) if tensor.dtype == torch.float16 else tensor
 
 
-@torch.no_grad()
 def scaled_scores(
     queries: torch.Tensor,
     keys: torch.Tensor,
@@ -147,7 +146,6 @@ def scaled_scores(
     return scores.mul_(inv_sqrt_head_dim)
 
 
-@torch.no_grad()
 def scaled_scores_batched(
     queries: torch.Tensor,
     keys: torch.Tensor,
