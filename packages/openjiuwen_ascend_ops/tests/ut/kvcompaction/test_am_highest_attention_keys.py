@@ -94,6 +94,7 @@ def test_matches_dense_oracle_normal_equations():
     assert torch.equal(result.indices, torch.tensor(indices_oracle))
     assert torch.allclose(result.beta, beta_oracle, atol=5e-3, rtol=0)
     assert (result.values - c2_oracle).norm() / c2_oracle.norm() < 5e-3
+    assert len(result.stats["c2_solve"]["refinements"]) == 1
 
 
 @pytest.mark.parametrize(
@@ -556,3 +557,31 @@ def test_materialized_guard_checks_estimated_workspace():
     )
     with pytest.raises(MemoryError, match="peak workspace"):
         config.compact(keys, values, queries, 64)
+
+
+def test_pooling_mask_spreading_rejected_for_masked_selection():
+    seq_len = 5
+    keys = torch.zeros(seq_len, 4)
+    values = torch.zeros(seq_len, 4)
+    queries = torch.zeros(1, 4)
+    bias = torch.tensor([float("-inf"), -20.0, 0.0, -20.0, float("-inf")])
+    algo = AMHighestAttentionKeys(
+        score_method="mean",
+        beta_method="zero",
+        c2_method="direct",
+        pooling="avgpool",
+        kernel_size=5,
+    )
+    with pytest.raises(ValueError, match="masks every selected key"):
+        algo.compact(keys, values, queries, 1, attention_bias=bias)
+
+
+def test_score_block_stats_reports_actual_bytes():
+    keys, values, queries = _make_data(seq_len=4096, num_queries=8, head_dim=8)
+    result = AMHighestAttentionKeys(
+        score_block_bytes=1024,
+        beta_method="zero",
+        c2_method="direct",
+    ).compact(keys, values, queries, 4)
+    assert result.stats["query_chunk_size"] == 4
+    assert result.stats["actual_score_block_bytes"] == 4 * 4096 * 4

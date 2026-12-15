@@ -38,6 +38,7 @@ from ..core.attention import (
     prepare_attention_bias_batched,
     scaled_scores_batched,
     score_block_into_batched,
+    validate_selected_bias_batched,
     weighted_values_batched,
 )
 from ..core.chunking import iter_ranges, plan_key_chunk, plan_query_chunk_batched
@@ -233,6 +234,12 @@ class BatchedAMHighestAttentionKeys:
             scores = self._pool(scores)
 
         indices = torch.topk(scores, target, dim=1, largest=True, sorted=True).indices
+        validate_selected_bias_batched(
+            bias,
+            indices,
+            num_queries=num_queries,
+            query_chunk_size=query_chunk,
+        )
         gathered = indices.unsqueeze(-1).expand(-1, -1, head_dim)
         keys_selected = torch.gather(keys, 1, gathered)
 
@@ -540,8 +547,14 @@ class BatchedAMHighestAttentionKeys:
 
         if cfg.c2_refine_iters > 0 and cfg.c2_ridge_lambda == 0 and cfg.linear_solver != "cg":
             for _ in range(cfg.c2_refine_iters):
-                # sum_b X_b^T (Y_b - X_b C) == rhs - gram @ C.
-                correction = rhs - torch.bmm(gram, solution)
+                correction = torch.zeros_like(solution)
+                for query_start, query_end in iter_ranges(num_queries, query_chunk):
+                    scores = scaled_scores_batched(queries[:, query_start:query_end, :], keys_selected, inv_sqrt_d)
+                    scores.add_(beta_for_scores.unsqueeze(1))
+                    design = torch.softmax(scores, dim=2)
+                    residual = values_target[:, query_start:query_end, :] - torch.bmm(design, solution)
+                    correction.baddbmm_(design.transpose(1, 2), residual)
+                    del scores, design, residual
                 refine_info = solve_linear_system_batched(
                     gram,
                     correction,

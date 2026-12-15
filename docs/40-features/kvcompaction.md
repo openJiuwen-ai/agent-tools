@@ -170,7 +170,7 @@ algo = AMHighestAttentionKeys(
 | Ridge | `c2_ridge_lambda` | `0.0` | C2 ridge 强度 |
 | 策略 | `solver_strategy` | `"auto"` | 物化设计矩阵或累积 Gram 矩阵 |
 | 后端 | `linear_solver` | `"auto"` | 稠密 `torch.linalg` 或 on-device CG |
-| 显存 | `score_block_bytes` | 64 MiB | score block 软预算，单 head 为 `(b, T)`、批量类为整批 `(B, b, T)`；受分块下限约束，实际分配见 `stats["actual_score_block_bytes"]` |
+| 显存 | `score_block_bytes` | 64 MiB | score block 软预算，受分块上下限约束，实际分配见 stats |
 | 显存 | `solve_block_bytes` | 512 MiB | 批量类 `(B, b, t)` design block 预算 |
 | 显存 | `materialize_threshold_bytes` | 32 MiB | `auto` 物化阈值（`n * t * 4`） |
 | 显存 | `max_materialized_bytes` | 8 GiB | 物化路径估计峰值工作空间硬上限 |
@@ -181,8 +181,8 @@ algo = AMHighestAttentionKeys(
 
 `query_chunk_size`、`key_chunk_size` 可显式覆盖分块规划；
 `compensated_scores` 控制 RMS/mean 分数的 Kahan 补偿求和；
-`c2_refine_iters` 控制正规方程 C2 的迭代修正次数（残差直接由
-`rhs - gram @ solution` 计算）；`check_finite` 在计算前检查
+`c2_refine_iters` 控制正规方程 C2 的迭代修正次数（每次修正按
+`X^T (Y - X C)` 分块重算残差）；`check_finite` 在计算前检查
 `keys`/`values`/`queries` 的 NaN/Inf。
 
 `score_block_bytes` 是软上限：单 head 每块至少处理 4 个 query，批量类每个
@@ -238,7 +238,9 @@ info.relative_residual       # (B,) float
 bias 只作用于源分数、选中 key 分数和 beta 目标，不加入压缩后的
 `Q C1^T` 分数。bias 中可以包含 `-inf` 用于屏蔽 key，但若某一 query 行对
 所有 key 都是 `-inf`（整行完全屏蔽），会在准备阶段抛出 `ValueError`；
-bias 中的 NaN 和 `+Inf` 同样会报错。
+bias 中的 NaN 和 `+Inf` 同样会报错。开启池化后，若某些 query 选中的 key
+全部被 bias 屏蔽（例如窗口把相邻分数扩散到 `-inf` 位置），也会抛出
+`ValueError`，避免无效列进入 beta/C2 求解。
 
 ## 显存与 Ascend 说明
 

@@ -505,6 +505,52 @@ def bias_for_selected_batched(
     return torch.gather(block, 2, gather_index)
 
 
+def validate_selected_bias(
+    bias: Optional[torch.Tensor],
+    indices: torch.Tensor,
+    *,
+    num_queries: int,
+    query_chunk_size: int,
+) -> None:
+    """Raise when a query's selected keys are all masked by ``-inf`` bias.
+
+    Pooling key scores can spread a neighbour's score onto a masked position,
+    so top-k may select keys that carry ``-inf`` bias for every query.  This
+    check rejects such a selection before it can poison the beta solve.
+    """
+    if bias is None:
+        return
+    for query_start, query_end in iter_ranges(num_queries, query_chunk_size):
+        part = bias_for_selected(bias, query_start, query_end, indices)
+        rows = part if part.ndim == 2 else part.unsqueeze(0).expand(query_end - query_start, -1)
+        if bool(torch.isneginf(rows).all(dim=1).any().item()):
+            raise ValueError(
+                "attention_bias masks every selected key for at least one query; "
+                "adjust the mask/pooling settings or increase target_size"
+            )
+
+
+def validate_selected_bias_batched(
+    bias: Optional[torch.Tensor],
+    indices: torch.Tensor,
+    *,
+    num_queries: int,
+    query_chunk_size: int,
+) -> None:
+    """Batched counterpart of :func:`validate_selected_bias`."""
+    if bias is None:
+        return
+    batch, target = indices.shape
+    for query_start, query_end in iter_ranges(num_queries, query_chunk_size):
+        part = bias_for_selected_batched(bias, query_start, query_end, indices)
+        rows = part.expand(batch, query_end - query_start, target)
+        if bool(torch.isneginf(rows).all(dim=2).any().item()):
+            raise ValueError(
+                "attention_bias masks every selected key for at least one query; "
+                "adjust the mask/pooling settings or increase target_size"
+            )
+
+
 @torch.no_grad()
 def score_block_into_batched(
     out: torch.Tensor,

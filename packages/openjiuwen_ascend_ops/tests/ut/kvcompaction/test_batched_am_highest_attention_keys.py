@@ -362,3 +362,20 @@ def test_batched_avgpool_excludes_padding_from_average():
         kernel_size=5,
     ).compact(keys, values, queries, 1, attention_bias=torch.log(profile))
     assert result.indices.tolist() == [[0]]
+
+
+def test_batched_pooling_mask_spreading_rejected_for_masked_selection():
+    seq_len = 5
+    keys = torch.zeros(1, seq_len, 4)
+    values = torch.zeros(1, seq_len, 4)
+    queries = torch.zeros(1, 1, 4)
+    bias = torch.tensor([[float("-inf"), -20.0, 0.0, -20.0, float("-inf")]])
+    algo = BatchedAMHighestAttentionKeys(
+        score_method="mean",
+        beta_method="zero",
+        c2_method="direct",
+        pooling="avgpool",
+        kernel_size=5,
+    )
+    with pytest.raises(ValueError, match="masks every selected key"):
+        algo.compact(keys, values, queries, 1, attention_bias=bias)

@@ -49,6 +49,7 @@ from ..core.attention import (
     prepare_attention_bias,
     scaled_scores,
     score_block_into,
+    validate_selected_bias,
     weighted_values,
 )
 from ..core.chunking import (
@@ -356,6 +357,7 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
         key_chunk = plan_key_chunk(seq_len, cfg.key_chunk_size)
         stats["query_chunk_size"] = int(query_chunk)
         stats["key_chunk_size"] = int(key_chunk)
+        stats["actual_score_block_bytes"] = int(query_chunk * seq_len * 4)
 
         need_row_stats = cfg.beta_method == "nnls"
         need_values_target = cfg.c2_method == "lsq"
@@ -393,6 +395,12 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
             scores = self._pool(scores)
 
         indices = torch.topk(scores, target, largest=True, sorted=True).indices
+        validate_selected_bias(
+            bias,
+            indices,
+            num_queries=num_queries,
+            query_chunk_size=query_chunk,
+        )
         keys_selected = keys.index_select(0, indices)
 
         beta32 = self._compute_beta(
@@ -859,8 +867,19 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
         # be noisy.
         refine_iters = cfg.c2_refine_iters if (ridge == 0.0 and cfg.linear_solver != "cg") else 0
         for _ in range(refine_iters):
-            # sum_b X_b^T (Y_b - X_b C) == rhs - gram @ C.
-            residual_correction = rhs - gram @ solution
+            residual_correction = torch.zeros((target, head_dim), dtype=torch.float32, device=device)
+            for query_start, query_end in iter_ranges(num_queries, query_chunk):
+                block = self._c2_design_block(
+                    queries,
+                    keys_selected,
+                    inv_sqrt_d,
+                    beta_for_scores,
+                    query_start,
+                    query_end,
+                )
+                residual = values_target[query_start:query_end] - block @ solution
+                residual_correction.addmm_(block.T, residual, beta=1.0, alpha=1.0)
+                del block, residual
             refine_info = solve_linear_system(
                 gram,
                 residual_correction,
@@ -994,20 +1013,22 @@ class AMHighestAttentionKeys(BaseCompactionAlgorithm):
         cached_values_bytes: int = 0,
     ) -> int:
         cfg = self.config
-        total = query_chunk * seq_len * 4
-        total += seq_len * 4 * (2 if cfg.compensated_scores and cfg.score_method != "max" else 1)
-        total += cached_values_bytes
+        # Persistent tensors across the scoring and solve stages.
+        common = cached_values_bytes
         if need_row_stats:
-            total += num_queries * 8
+            common += num_queries * 8
         if need_values_target:
-            total += num_queries * head_dim * 4
+            common += num_queries * head_dim * 4
+        # The score block is released before the solve-stage temporaries exist.
+        score_phase = query_chunk * seq_len * 4
+        score_phase += seq_len * 4 * (2 if cfg.compensated_scores and cfg.score_method != "max" else 1)
         if materialized:
             # Design matrix plus a dense-solver workspace.
-            total += 2 * num_queries * target * 4
+            solve_phase = 2 * num_queries * target * 4
         else:
             # Gram matrix plus the dense-solver temporaries.
-            total += 3 * target * target * 4
-        total += target * head_dim * 4
+            solve_phase = 3 * target * target * 4
+        total = common + max(score_phase, solve_phase) + target * head_dim * 4
         return int(total)
 
     # ------------------------------------------------------------------
