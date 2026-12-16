@@ -7,9 +7,6 @@ from dotenv import load_dotenv
 import math
 from PIL import Image
 
-# tools_schema = [screenshot.get_tool_info(), dragTo.get_tool_info(), getPosition.get_tool_info(), moveTo.get_tool_info(),
-#                 write.get_tool_info(), click.get_tool_info(), doubleClick.get_tool_info(), scroll.get_tool_info(), findInteractionPixel.get_tool_info()]
-
 os.environ["LLM_SSL_VERIFY"] = "false"
 
 tools_schema = [
@@ -101,10 +98,13 @@ def parse_params(params: dict):
 # -----------------------------
 def build_system_prompt(has_screenshot: bool) -> str:
     return rf"""
-        你是一个顶级的AI视觉操作代理。你的任务是分析电脑屏幕截图，理解用户的指令，然后将任务分解为单一、精确的GUI原子操作。只能通过调用工具执行操作，禁止直接输出文本结论。\
-        作为GUI Agent，你处理界面的逻辑核心是 OODA 循环（观察 Observe、定位 Orient、决策 Decide、执行 Act）
+        你是一个顶级的AI视觉操作代理。你的任务是分析电脑屏幕截图，理解用户的指令，
+        然后将任务分解为单一、精确的GUI原子操作。只能通过调用工具执行操作，禁止直接输出文本结论。\
+        作为GUI Agent，你处理界面的逻辑核心是
+        OODA 循环（观察 Observe、定位 Orient、决策 Decide、执行 Act）
         重要！必须先将任务进行拆解！！！并输出步骤\
-        执行完一个步骤之后，默认这个步骤已经完成，继续一个步骤，不要在某一步一直卡着！！！！！！
+        执行完一个步骤之后，默认这个步骤已经完成，
+        继续一个步骤，不要在某一步一直卡着！！！！！！
         【当前状态】
         - has_screenshot = {has_screenshot}
         【当前截图状态】：
@@ -241,7 +241,7 @@ def run_agent(user_query: str, max_steps: int = 3):
             for tc in response.tool_calls:
                 try:
                     args = json.loads(tc.arguments) if tc.arguments else {}
-                except:
+                except Exception:
                     args = {}
                 args = parse_params(args)
                 tool_calls_to_execute.append((tc.name, args))

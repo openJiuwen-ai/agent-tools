@@ -174,7 +174,7 @@ def find_rectangle_corners_simple(img, visualize=True):
             cv2.waitKey(0)
             try:
                 cv2.destroyWindow(window_name)
-            except:
+            except Exception:
                 pass
 
     return []
