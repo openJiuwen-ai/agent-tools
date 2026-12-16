@@ -1,9 +1,9 @@
 | 字段 | 值 |
 | --- | --- |
 | 标题 | 整体架构与包分层 |
-| 修改日期 | 2026-09-14 |
+| 修改日期 | 2026-12-15 |
 | 关联模块 | packages/openjiuwen_ascend_ops/ |
-| 关联文档 | 00-index.md, 10-architecture/01-registration.md, 20-build/01-build-guide.md, 40-features/00-kv-cache-quantization.md, 30-specifications/00-operators.md |
+| 关联文档 | 00-index.md, 10-architecture/01-registration.md, 20-build/01-build-guide.md, 40-features/00-kv-cache-quantization.md, 40-features/kvcompaction.md, 30-specifications/00-operators.md |
 
 # 整体架构
 
@@ -21,6 +21,8 @@
 | --- | --- | --- |
 | `csrc/` | C++/AscendC 源码与 CANN 自定义算子工程 | `csrc/CMakeLists.txt`、`csrc/build.sh`、`csrc/cmake/`、`csrc/<op>/op_host/`、`csrc/<op>/op_kernel/` |
 | `pysrc/openjiuwentools/openjiuwen_ascend_ops/` | Python 包源码（wheel 来源） | `__init__.py`、`ops/*.py`、构建产物 `_openjiuwen_ascend_ops.*.so` |
+| `pysrc/openjiuwentools/kvcompaction/` | 纯 PyTorch KV cache 压缩模块（不依赖 CANN/torch_npu） | `__init__.py`、`algorithms/`、`core/` |
+| `tests/ut/kvcompaction/` | kvcompaction 单元测试 | `test_am_highest_attention_keys.py`、`test_batched_*.py`、`test_solvers.py` |
 | `tests/e2e/singlecard/` | E2E 测试 | `xrx_rq_uniform_k8v4_batch_tiers.py` |
 | `pyproject.toml` | PEP 517 构建后端声明 | 仅声明 `setuptools>=61.0 + wheel` |
 | `setup.py` | wheel 构建入口 | 见 [构建指南](../20-build/01-build-guide.md) |

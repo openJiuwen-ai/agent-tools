@@ -3,7 +3,7 @@
 | 标题 | KV cache 量化特性设计（rq_uniform 族） |
 | 修改日期 | 2026-10-28 |
 | 关联模块 | packages/openjiuwen_ascend_ops/csrc/rq_uniform_*/ |
-| 关联文档 | rq_uniform/00-overview.md, ../../30-specifications/00-operators.md, ../../00-index.md |
+| 关联文档 | rq_uniform/00-overview.md, ../30-specifications/00-operators.md, ../00-index.md |
 
 # KV cache 量化特性设计
 
