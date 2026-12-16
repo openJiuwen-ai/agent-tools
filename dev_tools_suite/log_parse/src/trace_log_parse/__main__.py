@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -16,6 +17,19 @@ from trace_log_parse.parser import (
     parse_trace_line,
 )
 from trace_log_parse.report import render_html, write_report
+from trace_log_parse.sessions import format_sessions_json, format_sessions_text, list_sessions
+
+_stdout_log = logging.getLogger(__name__ + ".stdout")
+
+
+def _ensure_stdout_logger() -> logging.Logger:
+    if not _stdout_log.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        _stdout_log.addHandler(handler)
+        _stdout_log.setLevel(logging.INFO)
+        _stdout_log.propagate = False
+    return _stdout_log
 
 
 def parse_log_file(path: Path) -> list[TraceRecord]:
@@ -78,6 +92,18 @@ def main() -> None:
         default=None,
         help="Output HTML path (default: same dir as log, out_report_<session_id>.html)",
     )
+    ap.add_argument(
+        "--list-sessions",
+        action="store_true",
+        help="List session_id values found in the log and exit (no HTML report).",
+    )
+    ap.add_argument(
+        "--format",
+        choices=("text", "json"),
+        default="text",
+        dest="list_format",
+        help="Output format for --list-sessions (default: text).",
+    )
     args = ap.parse_args()
 
     log_path = args.log_file.resolve()
@@ -87,6 +113,16 @@ def main() -> None:
     except FileNotFoundError as exc:
         raise SystemExit(str(exc)) from exc
     all_recs = parse_log_path(log_path)
+
+    if args.list_sessions:
+        items = list_sessions(all_recs)
+        out = _ensure_stdout_logger()
+        if args.list_format == "json":
+            out.info(format_sessions_json(items))
+        else:
+            out.info(format_sessions_text(items))
+        return
+
     root = args.session or pick_default_session(all_recs)
     if not root:
         raise SystemExit("No [LLM_IO_TRACE] records found.")
