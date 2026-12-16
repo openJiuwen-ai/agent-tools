@@ -1,4 +1,5 @@
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 
 from loguru import logger
@@ -121,9 +122,17 @@ class WorkloadWeightedAlgorithm(LoadBalancingAlgorithm):
     - 自适应探索/利用平衡
     """
 
-    def __init__(self, kv_cache_manager: KVCacheManager, worker_manager=None):
+    DEFAULT_MAX_PREFIX_ENTRIES = 10000
+
+    def __init__(
+        self,
+        kv_cache_manager: KVCacheManager,
+        worker_manager=None,
+        max_prefix_entries: int = DEFAULT_MAX_PREFIX_ENTRIES,
+    ):
         self.kv_cache_manager = kv_cache_manager
         self.worker_manager = worker_manager
+        self.max_prefix_entries = max(1, int(max_prefix_entries))
 
         # 算法参数配置（来自 router_algor.md）
         self.affinity_base = 0.30
@@ -159,9 +168,9 @@ class WorkloadWeightedAlgorithm(LoadBalancingAlgorithm):
         # Beta bandit 参数（用于探索）
         self.beta_params = {}  # worker_id -> (alpha, beta)
 
-        # 前缀跟踪
-        self.prefix_tracking = {}  # prefix_id -> (last_worker, reuse_budget)
-        self.prefix_meta = {}  # prefix_id -> {decode_cost, prefill_cost, iat_factor}
+        # 前缀跟踪（有界 LRU，防止高基数 prefix_id 造成内存与扫描开销无界增长）
+        self.prefix_tracking: OrderedDict = OrderedDict()  # prefix_id -> (last_worker, reuse_budget)
+        self.prefix_meta: OrderedDict = OrderedDict()  # prefix_id -> {decode_cost, prefill_cost, iat_factor}
 
     def _get_worker_workload(self, worker_id: str):
         """获取 worker 的工作负载信息"""
@@ -320,12 +329,23 @@ class WorkloadWeightedAlgorithm(LoadBalancingAlgorithm):
         if not prefix_id or prefix_id not in self.prefix_tracking:
             return None, 0
 
+        if isinstance(self.prefix_tracking, OrderedDict):
+            self.prefix_tracking.move_to_end(prefix_id)
         entry = self.prefix_tracking[prefix_id]
         if len(entry) == 3:
             last_worker, _, reuse_budget = entry
         else:
             last_worker, reuse_budget = entry
         return last_worker, reuse_budget
+
+    def _evict_prefix_entries_if_needed(self) -> None:
+        """淘汰最久未使用的 prefix_id 条目，保持 prefix_tracking 与 prefix_meta 有界且同步"""
+        while len(self.prefix_tracking) > self.max_prefix_entries:
+            evicted_id, _ = self.prefix_tracking.popitem(last=False)
+            self.prefix_meta.pop(evicted_id, None)
+        while len(self.prefix_meta) > self.max_prefix_entries:
+            evicted_id, _ = self.prefix_meta.popitem(last=False)
+            self.prefix_tracking.pop(evicted_id, None)
 
     def update_prefix(self, params: PrefixUpdateParams):
         """更新前缀跟踪信息"""
@@ -339,11 +359,16 @@ class WorkloadWeightedAlgorithm(LoadBalancingAlgorithm):
         self.prefix_tracking[params.prefix_id] = (
             params.worker_id, max(0, reuse_budget - 1),
         )
+        if isinstance(self.prefix_tracking, OrderedDict):
+            self.prefix_tracking.move_to_end(params.prefix_id)
         self.prefix_meta[params.prefix_id] = {
             "decode_cost": float(params.decode_cost),
             "prefill_cost": float(params.prefill_cost),
             "iat_factor": float(params.iat_factor),
         }
+        if isinstance(self.prefix_meta, OrderedDict):
+            self.prefix_meta.move_to_end(params.prefix_id)
+        self._evict_prefix_entries_if_needed()
 
     def prefill_cost_for_worker(self, token_ids: list[int] | None, overlap: float) -> float:
         """计算预填充成本"""
@@ -800,9 +825,17 @@ class PrefixAwareAlgorithm(LoadBalancingAlgorithm):
       - no_hit_lru:      cold-request LRU spreading     (weight 2)
     """
 
-    def __init__(self, kv_cache_manager: KVCacheManager, worker_manager=None):
+    DEFAULT_MAX_PREFIX_ENTRIES = 10000
+
+    def __init__(
+        self,
+        kv_cache_manager: KVCacheManager,
+        worker_manager=None,
+        max_prefix_entries: int = DEFAULT_MAX_PREFIX_ENTRIES,
+    ):
         self.kv_cache_manager = kv_cache_manager
         self.worker_manager = worker_manager
+        self.max_prefix_entries = max(1, int(max_prefix_entries))
         self.prefix_cache_weight = 3.0
         self.kv_utilization_weight = 2.0
         self.queue_weight = 2.0
